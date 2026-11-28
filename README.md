@@ -22,6 +22,8 @@ All fork-specific editing code is isolated in the [`src/edit`](src/edit) directo
 - [`src/edit/qvimagecoreedit.cpp`](src/edit/qvimagecoreedit.cpp) &mdash; Backend image manipulation (LUT-based tone curves for brightness/contrast, saturation and warmth shifts, pixel cropping, and safe file saving/replacement).
 - [`src/edit/mainwindowedit.cpp`](src/edit/mainwindowedit.cpp) &mdash; Edit panel setup, session lifecycle, dirty-state tracking, and save/replace workflows.
 
+I will sync with upstream once qView drops new release 
+
 ### Editing Features
 
 - **Crop** (Shortcut: <kbd>C</kbd>): Interactive crop rectangle with 8 drag handles, aspect ratio presets (Free, 1:1, 4:3, 16:9, 3:2, etc.), live dimension readouts, and reset capability.
