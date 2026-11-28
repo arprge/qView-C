@@ -45,12 +45,19 @@ QString preferredSaveSuffix(const QFileInfo &sourceFile, const QStringList &writ
 
 void MainWindow::setupEditPanel()
 {
+    connect(graphicsView, &QVGraphicsView::editModeChanged, this, &MainWindow::onEditModeChanged);
+    connect(graphicsView, &QVGraphicsView::commitRequested, this, &MainWindow::onCommitRequested);
+}
+
+void MainWindow::ensureEditPanel()
+{
+    if (editPanel)
+        return;
+
     editPanel = new QVEditPanel(this);
     editPanel->hide();
     centralWidget()->layout()->addWidget(editPanel);
 
-    connect(graphicsView, &QVGraphicsView::editModeChanged, this, &MainWindow::onEditModeChanged);
-    connect(graphicsView, &QVGraphicsView::commitRequested, this, &MainWindow::onCommitRequested);
     connect(graphicsView, &QVGraphicsView::cropRectChanged, editPanel,
             &QVEditPanel::setCropDimensions);
     connect(editPanel, &QVEditPanel::cropAspectRatioChanged, graphicsView,
@@ -73,27 +80,32 @@ void MainWindow::setupEditPanel()
 
 void MainWindow::crop()
 {
+    ensureEditPanel();
     graphicsView->beginEdit(QVGraphicsView::EditMode::Crop);
 }
 
 void MainWindow::brightnessContrast()
 {
+    ensureEditPanel();
     graphicsView->beginEdit(QVGraphicsView::EditMode::Adjust);
 }
 
 void MainWindow::draw()
 {
+    ensureEditPanel();
     graphicsView->beginEdit(QVGraphicsView::EditMode::Draw);
 }
 
 void MainWindow::onEditModeChanged(QVGraphicsView::EditMode mode)
 {
     if (mode == QVGraphicsView::EditMode::None) {
-        editPanel->hide();
+        if (editPanel)
+            editPanel->hide();
         disableActions();
         return;
     }
 
+    ensureEditPanel();
     editPanel->setMode(mode);
     editPanel->show();
     disableActions();

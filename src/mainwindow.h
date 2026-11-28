@@ -174,6 +174,7 @@ private slots:
 
 private:
     void setupEditPanel();
+    void ensureEditPanel();
     void saveEditedCopy(const QPixmap &editedPixmap);
     void replaceOriginalWithEdit(const QPixmap &editedPixmap);
 
