@@ -1,6 +1,8 @@
 #include "qveditpanel.h"
 
 #include <array>
+#include <cmath>
+#include <functional>
 
 #include <QAction>
 #include <QButtonGroup>
@@ -19,13 +21,12 @@
 #include <QPainterPath>
 #include <QProxyStyle>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QSlider>
-#include <QSpinBox>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QStyleOptionButton>
-#include <QStyleOptionSlider>
 #include <QStyleOptionToolButton>
 #include <QStylePainter>
 #include <QToolButton>
@@ -51,8 +52,86 @@ constexpr int minimumAutoDrawWidth = 2;
 constexpr int maximumAutoDrawWidth = 16;
 constexpr qreal autoDrawWidthDivisor = 240.0;
 
+constexpr int compactCropWidth = 540;
+constexpr int compactAdjustWidth = 660;
+constexpr int compactDrawWidth = 680;
+constexpr int compactHysteresis = 24;
+
 constexpr int checkerCellCount = 4;
 constexpr int readoutPadding = 6;
+
+// QStackedWidget sizes to its largest page by default, which inflates single-row
+// modes (Draw/Crop) to the height of the 2-row Adjust page. Size strictly to the active page.
+class DynamicStackedWidget : public QStackedWidget
+{
+public:
+    using QStackedWidget::QStackedWidget;
+
+    QSize sizeHint() const override
+    {
+        return currentWidget() ? currentWidget()->sizeHint() : QStackedWidget::sizeHint();
+    }
+
+    QSize minimumSizeHint() const override
+    {
+        return currentWidget() ? currentWidget()->minimumSizeHint()
+                               : QStackedWidget::minimumSizeHint();
+    }
+};
+
+// Interactive numeric readout label paired with a slider:
+// supports mouse-wheel stepping and double-click / middle-click reset.
+class ValueReadoutLabel : public QLabel
+{
+public:
+    ValueReadoutLabel(const QString &text, std::function<void(int)> onStep,
+                      std::function<void()> onReset, QWidget *parent = nullptr)
+        : QLabel(text, parent), stepCallback(std::move(onStep)), resetCallback(std::move(onReset))
+    {
+        setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        setFocusPolicy(Qt::NoFocus);
+        setCursor(Qt::PointingHandCursor);
+    }
+
+protected:
+    void wheelEvent(QWheelEvent *event) override
+    {
+        const QPoint angleDelta = event->angleDelta();
+        const int delta = angleDelta.y() != 0 ? angleDelta.y() : angleDelta.x();
+        if (delta == 0 || !stepCallback) {
+            event->ignore();
+            return;
+        }
+
+        const int step = event->modifiers().testFlag(Qt::ShiftModifier) ? adjustPageStep : 1;
+        stepCallback(delta > 0 ? step : -step);
+        event->accept();
+    }
+
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::MiddleButton && resetCallback) {
+            resetCallback();
+            event->accept();
+            return;
+        }
+        QLabel::mousePressEvent(event);
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton && resetCallback) {
+            resetCallback();
+            event->accept();
+            return;
+        }
+        QLabel::mouseDoubleClickEvent(event);
+    }
+
+private:
+    std::function<void(int)> stepCallback;
+    std::function<void()> resetCallback;
+};
 
 QString effectiveStyleName(const QStyle *style)
 {
@@ -170,18 +249,25 @@ void setLabelBold(QLabel *label, bool bold)
     label->setFont(font);
 }
 
-// UX-focused slider:
-// - Left-clicking anywhere on the slider jumps straight to that value and drags immediately.
-// - Double-clicking or middle-clicking resets the slider to its default value.
-// - Mouse wheel steps by 1 unit (or 5 with Shift) for fine precision.
-// - Bipolar sliders (with snapToDefault) paint a subtle center zero-tick mark.
+// UX-focused, palette-native slider:
+// - Bipolar mode fills outward from center (0) instead of filling from minimum, with a clear zero
+//   tick and gentle magnetic snap within a few pixels of 0 (bypassed when holding Shift).
+// - Optional quadratic curve allocates half the track to fine low-end values (e.g. 1-26 px brush).
+// - Grabbing the handle drags without jumping; clicking the track jumps immediately and drags.
+// - Holding Shift while dragging engages 0.25x fine-precision mode.
+// - Double-clicking or middle-clicking resets to defaultValue; wheel steps by 1 (5 with Shift).
 class AdjustSlider : public QSlider
 {
 public:
-    explicit AdjustSlider(int defaultValue, bool snapToDefault, Qt::Orientation orientation,
-                          QWidget *parent = nullptr)
-        : QSlider(orientation, parent), defaultValue(defaultValue), snapToDefault(snapToDefault)
+    explicit AdjustSlider(int defaultValue, bool bipolar, bool quadraticCurve,
+                          Qt::Orientation orientation, QWidget *parent = nullptr)
+        : QSlider(orientation, parent),
+          defaultValue(defaultValue),
+          bipolar(bipolar),
+          quadraticCurve(quadraticCurve)
     {
+        setMouseTracking(true);
+        setCursor(Qt::PointingHandCursor);
     }
 
     void setDefaultValue(int value)
@@ -190,35 +276,89 @@ public:
         update();
     }
 
-protected:
-    void paintEvent(QPaintEvent *event) override
-    {
-        if (snapToDefault && orientation() == Qt::Horizontal && minimum() < defaultValue
-            && defaultValue < maximum()) {
-            QStyleOptionSlider option;
-            initStyleOption(&option);
-            const QRect groove = style()->subControlRect(QStyle::CC_Slider, &option,
-                                                         QStyle::SC_SliderGroove, this);
-            const QRect handle = style()->subControlRect(QStyle::CC_Slider, &option,
-                                                         QStyle::SC_SliderHandle, this);
-            if (groove.isValid()) {
-                const int handleWidth = handle.isValid() ? handle.width() : 0;
-                const int span = qMax(1, groove.width() - handleWidth);
-                const int centerPos = QStyle::sliderPositionFromValue(
-                        minimum(), maximum(), defaultValue, span, option.upsideDown);
-                const int tickX = groove.x() + handleWidth / 2 + centerPos;
-                const int tickHalfHeight = qMax(4, groove.height() / 2 + 2);
-                const int centerY = groove.center().y();
+    QSize sizeHint() const override { return QSize(116, 22); }
+    QSize minimumSizeHint() const override { return QSize(72, 22); }
 
-                QPainter painter(this);
-                QColor tickColor = palette().color(QPalette::WindowText);
-                tickColor.setAlpha(65);
-                painter.setPen(tickColor);
-                painter.drawLine(tickX, centerY - tickHalfHeight, tickX, centerY + tickHalfHeight);
-            }
+protected:
+    void paintEvent(QPaintEvent * /*event*/) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+
+        const qreal centerY = height() * 0.5;
+        const qreal left = trackLeft();
+        const qreal span = trackSpan();
+        const qreal handleX = xFromValue(value());
+
+        const QColor windowColor = palette().color(QPalette::Window);
+        const bool darkTheme = windowColor.lightness() < 128;
+        const bool active = isEnabled();
+
+        // Subtle pill track groove
+        QColor grooveColor = palette().color(QPalette::WindowText);
+        grooveColor.setAlpha(active ? (darkTheme ? 48 : 38) : 20);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(grooveColor);
+        painter.drawRoundedRect(QRectF(left, centerY - 2.0, span, 4.0), 2.0, 2.0);
+
+        // Center zero-tick mark for bipolar sliders
+        if (bipolar && minimum() < defaultValue && defaultValue < maximum()) {
+            const qreal zeroX = xFromValue(defaultValue);
+            QColor tickColor = palette().color(QPalette::WindowText);
+            tickColor.setAlpha(active ? 115 : 45);
+            painter.setPen(QPen(tickColor, 1.0));
+            painter.drawLine(QPointF(zeroX, centerY - 5.0), QPointF(zeroX, centerY + 5.0));
         }
 
-        QSlider::paintEvent(event);
+        // Active fill bar (from center 0 for bipolar, from left edge for unipolar)
+        QColor fillColor = palette().color(active ? QPalette::Active : QPalette::Disabled,
+                                           QPalette::Highlight);
+        if (!active)
+            fillColor.setAlpha(90);
+
+        const qreal fillOrigin = bipolar ? xFromValue(defaultValue) : left;
+        const qreal fillStart = qMin(fillOrigin, handleX);
+        const qreal fillWidth = qAbs(handleX - fillOrigin);
+        if (fillWidth > 0.5) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(fillColor);
+            painter.drawRoundedRect(QRectF(fillStart, centerY - 2.0, fillWidth, 4.0), 2.0, 2.0);
+        }
+
+        // Crisp circular handle with subtle hover/drag expansion and guaranteed contrast
+        const qreal radius = dragging ? 7.0 : (hovered ? 6.5 : 5.75);
+        QColor thumbFill =
+                darkTheme ? palette().color(QPalette::WindowText) : palette().color(QPalette::Base);
+        if (!active)
+            thumbFill.setAlpha(130);
+
+        QColor thumbBorder = (hovered || dragging)
+                ? fillColor
+                : (darkTheme ? windowColor.darker(150) : palette().color(QPalette::Mid));
+        if (!active)
+            thumbBorder.setAlpha(90);
+
+        painter.setPen(QPen(thumbBorder, (hovered || dragging) ? 1.75 : 1.25));
+        painter.setBrush(thumbFill);
+        painter.drawEllipse(QPointF(handleX, centerY), radius, radius);
+    }
+
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    void enterEvent(QEvent *event) override
+#else
+    void enterEvent(QEnterEvent *event) override
+#endif
+    {
+        hovered = true;
+        update();
+        QSlider::enterEvent(event);
+    }
+
+    void leaveEvent(QEvent *event) override
+    {
+        hovered = false;
+        update();
+        QSlider::leaveEvent(event);
     }
 
     void wheelEvent(QWheelEvent *event) override
@@ -244,17 +384,29 @@ protected:
         }
 
         if (event->button() == Qt::LeftButton) {
-            QStyleOptionSlider option;
-            initStyleOption(&option);
-            const QRect handleRect = style()->subControlRect(QStyle::CC_Slider, &option,
-                                                             QStyle::SC_SliderHandle, this);
-            if (!handleRect.contains(event->pos())) {
-                trackDragging = true;
-                setSliderDown(true);
-                setValue(valueFromPoint(event->pos()));
-                event->accept();
-                return;
+            dragging = true;
+            fineDragActive = event->modifiers().testFlag(Qt::ShiftModifier);
+            setSliderDown(true);
+
+            const qreal pointerX = event->pos().x();
+            const qreal handleX = xFromValue(value());
+            if (qAbs(pointerX - handleX) <= handleHitRadius) {
+                // Grabbed the handle: preserve offset so there is zero jump on press
+                grabOffsetX = pointerX - handleX;
+                dragAnchorX = pointerX;
+                dragAnchorNorm = normalizedFromValue(value());
+            } else {
+                // Clicked the track: jump immediately to the pointer position and begin dragging
+                grabOffsetX = 0.0;
+                const int targetValue = valueFromX(pointerX, !fineDragActive);
+                setValue(targetValue);
+                dragAnchorX = pointerX;
+                dragAnchorNorm = normalizedFromValue(targetValue);
             }
+
+            update();
+            event->accept();
+            return;
         }
 
         QSlider::mousePressEvent(event);
@@ -262,8 +414,26 @@ protected:
 
     void mouseMoveEvent(QMouseEvent *event) override
     {
-        if (trackDragging) {
-            setValue(valueFromPoint(event->pos()));
+        if (dragging) {
+            const qreal pointerX = event->pos().x();
+            const bool shiftHeld = event->modifiers().testFlag(Qt::ShiftModifier);
+            if (shiftHeld != fineDragActive) {
+                // Re-anchor smoothly when toggling Shift mid-drag so the value never jumps
+                fineDragActive = shiftHeld;
+                dragAnchorX = pointerX;
+                dragAnchorNorm = normalizedFromValue(value());
+                grabOffsetX = pointerX - xFromValue(value());
+            }
+
+            if (fineDragActive) {
+                const qreal span = qMax(1.0, trackSpan());
+                const qreal deltaNorm = ((pointerX - dragAnchorX) / span) * fineDragMultiplier;
+                const qreal norm = qBound(0.0, dragAnchorNorm + deltaNorm, 1.0);
+                setValue(valueFromNormalized(norm));
+            } else {
+                setValue(valueFromX(pointerX - grabOffsetX, true));
+            }
+
             event->accept();
             return;
         }
@@ -273,9 +443,11 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent *event) override
     {
-        if (trackDragging && event->button() == Qt::LeftButton) {
-            trackDragging = false;
+        if (dragging && event->button() == Qt::LeftButton) {
+            dragging = false;
+            fineDragActive = false;
             setSliderDown(false);
+            update();
             event->accept();
             return;
         }
@@ -286,9 +458,11 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent *event) override
     {
         if (event->button() == Qt::LeftButton) {
-            trackDragging = false;
+            dragging = false;
+            fineDragActive = false;
             setSliderDown(false);
             setValue(defaultValue);
+            update();
             event->accept();
             return;
         }
@@ -297,34 +471,52 @@ protected:
     }
 
 private:
-    int valueFromPoint(const QPoint &position) const
+    static constexpr qreal trackPadding = 9.0;
+    static constexpr qreal handleHitRadius = 10.0;
+    static constexpr qreal zeroSnapPixels = 3.5;
+    static constexpr qreal fineDragMultiplier = 0.25;
+
+    qreal trackLeft() const { return trackPadding; }
+    qreal trackSpan() const { return qMax(1.0, static_cast<qreal>(width()) - 2.0 * trackPadding); }
+
+    qreal normalizedFromValue(int val) const
     {
-        QStyleOptionSlider option;
-        initStyleOption(&option);
+        const qreal range = static_cast<qreal>(maximum() - minimum());
+        if (range <= 0.0)
+            return 0.0;
+        const qreal linear = qBound(0.0, static_cast<qreal>(val - minimum()) / range, 1.0);
+        return quadraticCurve ? std::sqrt(linear) : linear;
+    }
 
-        const QRect groove =
-                style()->subControlRect(QStyle::CC_Slider, &option, QStyle::SC_SliderGroove, this);
-        const QRect handle =
-                style()->subControlRect(QStyle::CC_Slider, &option, QStyle::SC_SliderHandle, this);
+    int valueFromNormalized(qreal norm) const
+    {
+        const qreal clamped = qBound(0.0, norm, 1.0);
+        const qreal mapped = quadraticCurve ? (clamped * clamped) : clamped;
+        const qreal range = static_cast<qreal>(maximum() - minimum());
+        return qBound(minimum(), minimum() + qRound(mapped * range), maximum());
+    }
 
-        const int handleWidth = handle.isValid() ? handle.width() : 0;
-        const int grooveLeft = groove.isValid() ? groove.x() : 0;
-        const int grooveWidth = groove.isValid() ? groove.width() : width();
-        const int span = grooveWidth - handleWidth;
-        const int positionInGroove = position.x() - grooveLeft - handleWidth / 2;
+    qreal xFromValue(int val) const { return trackLeft() + normalizedFromValue(val) * trackSpan(); }
 
-        const int val = QStyle::sliderValueFromPosition(minimum(), maximum(), positionInGroove,
-                                                        qMax(1, span), option.upsideDown);
-        // Snap to default value (0) if within 1 unit to avoid skipping 0 due to pixel
-        // discretization
-        if (snapToDefault && qAbs(val - defaultValue) <= 1)
-            return defaultValue;
-        return val;
+    int valueFromX(qreal x, bool allowSnap) const
+    {
+        if (allowSnap && bipolar && minimum() < defaultValue && defaultValue < maximum()) {
+            const qreal zeroX = xFromValue(defaultValue);
+            if (qAbs(x - zeroX) <= zeroSnapPixels)
+                return defaultValue;
+        }
+        return valueFromNormalized((x - trackLeft()) / trackSpan());
     }
 
     int defaultValue = 0;
-    bool snapToDefault = false;
-    bool trackDragging = false;
+    bool bipolar = false;
+    bool quadraticCurve = false;
+    bool hovered = false;
+    bool dragging = false;
+    bool fineDragActive = false;
+    qreal grabOffsetX = 0.0;
+    qreal dragAnchorX = 0.0;
+    qreal dragAnchorNorm = 0.0;
 };
 
 // Native flat toolbar button matching QPushButton row height across Qt styles and UiScale.
@@ -346,6 +538,27 @@ public:
         size.setWidth(qMax(textWidth + margin * 2, qMin(size.width(), textWidth + margin * 2 + 4)));
         size.setHeight(qMax(size.height(), nativePushButtonHeight(this, text())));
         return size;
+    }
+
+    QSize minimumSizeHint() const override { return sizeHint(); }
+};
+
+// Compact flat QPushButton without Qt's 80px dialog-button width floor, matching toolbar density.
+class CompactFlatButton : public QPushButton
+{
+public:
+    explicit CompactFlatButton(const QString &text, QWidget *parent = nullptr)
+        : QPushButton(text, parent)
+    {
+        setFlat(true);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+    QSize sizeHint() const override
+    {
+        const int margin = qMax(6, style()->pixelMetric(QStyle::PM_ButtonMargin, nullptr, this));
+        const int textWidth = fontMetrics().horizontalAdvance(text());
+        return QSize(textWidth + margin * 2 + 4, nativePushButtonHeight(this, text()));
     }
 
     QSize minimumSizeHint() const override { return sizeHint(); }
@@ -492,6 +705,7 @@ QVEditPanel::QVEditPanel(QWidget *parent) : QWidget(parent)
     setFocusPolicy(Qt::NoFocus);
     setAutoFillBackground(true);
     setBackgroundRole(QPalette::Window);
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
 
     auto *rootLayout = new QVBoxLayout(this);
     rootLayout->setContentsMargins(0, 0, 0, 0);
@@ -502,25 +716,37 @@ QVEditPanel::QVEditPanel(QWidget *parent) : QWidget(parent)
     topLine->setFrameShadow(QFrame::Sunken);
     rootLayout->addWidget(topLine);
 
-    auto *contentLayout = new QHBoxLayout();
-    contentLayout->setContentsMargins(8, 5, 8, 5);
-    contentLayout->setSpacing(6);
-    rootLayout->addLayout(contentLayout);
+    auto *bodyLayout = new QVBoxLayout();
+    bodyLayout->setContentsMargins(10, 5, 10, 5);
+    bodyLayout->setSpacing(0);
+    rootLayout->addLayout(bodyLayout);
 
-    stack = new QStackedWidget(this);
+    mainRowLayout = new QHBoxLayout();
+    mainRowLayout->setContentsMargins(0, 0, 0, 0);
+    mainRowLayout->setSpacing(8);
+    bodyLayout->addLayout(mainRowLayout);
+
+    compactRowLayout = new QHBoxLayout();
+    compactRowLayout->setContentsMargins(0, 0, 0, 0);
+    compactRowLayout->setSpacing(6);
+    bodyLayout->addLayout(compactRowLayout);
+
+    stack = new DynamicStackedWidget(this);
     stack->setFocusPolicy(Qt::NoFocus);
-    contentLayout->addWidget(stack, 1);
+    stack->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    mainRowLayout->addWidget(stack, 1);
 
     createCropPage();
     createAdjustPage();
     createDrawPage();
-    createCommitActions(contentLayout);
+    createCommitActions();
 
     updateCommitIcons();
-    updateAdjustReadoutWidths();
+    updateReadoutWidths();
     updateThemeIcons();
     updateColorButtons();
     updateAdjustLabels();
+    updateDrawWidthLabel();
     setMode(QVGraphicsView::EditMode::Crop);
 }
 
@@ -595,7 +821,9 @@ void QVEditPanel::createCropPage()
                               QVariant::fromValue<QObject *>(aspectButtons.first()));
     }
 
+    controlsRow->addSpacing(4);
     controlsRow->addWidget(makeVerticalSeparator(cropPage));
+    controlsRow->addSpacing(4);
 
     cropSizeLabel = new QLabel(cropPage);
     cropSizeLabel->setFocusPolicy(Qt::NoFocus);
@@ -604,8 +832,7 @@ void QVEditPanel::createCropPage()
 
     controlsRow->addStretch();
 
-    cropResetButton = new QPushButton(tr("Reset"), cropPage);
-    cropResetButton->setFocusPolicy(Qt::NoFocus);
+    cropResetButton = new CompactFlatButton(tr("Reset"), cropPage);
     cropResetButton->setToolTip(tr("Reset crop to full image"));
     cropResetButton->setEnabled(false);
     connect(cropResetButton, &QPushButton::clicked, this, [this]() {
@@ -625,23 +852,26 @@ void QVEditPanel::createCropPage()
     stack->addWidget(cropPage);
 }
 
-void QVEditPanel::createCommitActions(QHBoxLayout *parentLayout)
+void QVEditPanel::createCommitActions()
 {
-    parentLayout->addWidget(makeVerticalSeparator(this));
+    commitSeparator = makeVerticalSeparator(this);
+    mainRowLayout->addWidget(commitSeparator);
 
-    auto *commitLayout = new QHBoxLayout();
+    commitContainer = new QWidget(this);
+    commitContainer->setFocusPolicy(Qt::NoFocus);
+    auto *commitLayout = new QHBoxLayout(commitContainer);
     commitLayout->setContentsMargins(0, 0, 0, 0);
-    commitLayout->setSpacing(4);
+    commitLayout->setSpacing(6);
 
     const QString cancelShortcut = QKeySequence(Qt::Key_Escape).toString(QKeySequence::NativeText);
-    cancelButton = new NativeFlatActionButton(this);
+    cancelButton = new NativeFlatActionButton(commitContainer);
     cancelButton->setObjectName(QStringLiteral("editCancelButton"));
     cancelButton->setText(tr("Cancel"));
     cancelButton->setAccessibleName(tr("Cancel editing"));
     cancelButton->setToolTip(tr("Discard changes (%1)").arg(cancelShortcut));
     connect(cancelButton, &QToolButton::clicked, this, &QVEditPanel::cancelRequested);
 
-    saveButton = new SplitSaveButton(this);
+    saveButton = new SplitSaveButton(commitContainer);
     saveButton->setObjectName(QStringLiteral("editSaveButton"));
     saveButton->setText(tr("Save Copy…"));
     saveButton->setAccessibleName(tr("Save edited copy"));
@@ -666,7 +896,7 @@ void QVEditPanel::createCommitActions(QHBoxLayout *parentLayout)
 
     commitLayout->addWidget(cancelButton, 0, Qt::AlignVCenter);
     commitLayout->addWidget(saveButton, 0, Qt::AlignVCenter);
-    parentLayout->addLayout(commitLayout);
+    mainRowLayout->addWidget(commitContainer, 0, Qt::AlignVCenter);
 
     setHasChanges(false);
 }
@@ -674,25 +904,34 @@ void QVEditPanel::createCommitActions(QHBoxLayout *parentLayout)
 void QVEditPanel::createAdjustControl(QGridLayout *grid, int row, int columnGroup,
                                       const QString &labelText, AdjustControl &control)
 {
-    constexpr int columnsPerControl = 3;
-    const int baseColumn = columnGroup * columnsPerControl;
+    // Leave column 3 as an explicit visual gutter between the left and right slider columns
+    const int baseColumn = columnGroup == 0 ? 0 : 4;
 
     auto *label = new QLabel(labelText, adjustPage);
     label->setFocusPolicy(Qt::NoFocus);
 
-    control.slider = new AdjustSlider(0, true, Qt::Horizontal, adjustPage);
+    control.slider = new AdjustSlider(0, true, false, Qt::Horizontal, adjustPage);
     control.slider->setRange(adjustMinimum, adjustMaximum);
     control.slider->setSingleStep(adjustSingleStep);
     control.slider->setPageStep(adjustPageStep);
     control.slider->setValue(0);
-    control.slider->setMinimumWidth(80);
+    control.slider->setMinimumWidth(84);
     control.slider->setToolTip(
-            tr("%1 — click or drag to adjust, double-click to reset").arg(labelText));
+            tr("%1 — drag to adjust (hold Shift for fine control), scroll to step, double-click to "
+               "reset")
+                    .arg(labelText));
     control.slider->setFocusPolicy(Qt::NoFocus);
 
-    control.valueLabel = new QLabel(QStringLiteral("0"), adjustPage);
-    control.valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    control.valueLabel->setFocusPolicy(Qt::NoFocus);
+    QSlider *slider = control.slider;
+    control.valueLabel = new ValueReadoutLabel(
+            QStringLiteral("0"),
+            [slider](int delta) {
+                slider->setValue(
+                        qBound(slider->minimum(), slider->value() + delta, slider->maximum()));
+            },
+            [slider]() { slider->setValue(0); }, adjustPage);
+    control.valueLabel->setToolTip(
+            tr("%1 value — scroll to step, double-click to reset to 0").arg(labelText));
 
     grid->addWidget(label, row, baseColumn);
     grid->addWidget(control.slider, row, baseColumn + 1);
@@ -712,8 +951,9 @@ void QVEditPanel::createAdjustPage()
 
     auto *grid = new QGridLayout();
     grid->setContentsMargins(0, 0, 0, 0);
-    grid->setHorizontalSpacing(6);
-    grid->setVerticalSpacing(2);
+    grid->setHorizontalSpacing(8);
+    grid->setVerticalSpacing(4);
+    grid->setColumnMinimumWidth(3, 12);
 
     createAdjustControl(grid, 0, 0, tr("Brightness"), brightnessControl);
     createAdjustControl(grid, 0, 1, tr("Contrast"), contrastControl);
@@ -727,16 +967,14 @@ void QVEditPanel::createAdjustPage()
     actions->setContentsMargins(0, 0, 0, 0);
     actions->setSpacing(2);
 
-    compareButton = new QPushButton(tr("Compare"), adjustPage);
-    compareButton->setFocusPolicy(Qt::NoFocus);
+    compareButton = new CompactFlatButton(tr("Compare"), adjustPage);
     compareButton->setToolTip(tr("Press and hold to view the original image"));
     connect(compareButton, &QPushButton::pressed, this,
             [this]() { emit compareOriginalChanged(true); });
     connect(compareButton, &QPushButton::released, this,
             [this]() { emit compareOriginalChanged(false); });
 
-    resetButton = new QPushButton(tr("Reset"), adjustPage);
-    resetButton->setFocusPolicy(Qt::NoFocus);
+    resetButton = new CompactFlatButton(tr("Reset"), adjustPage);
     resetButton->setToolTip(tr("Reset all adjustments to 0"));
     connect(resetButton, &QPushButton::clicked, this, [this]() {
         resetAdjustSliders();
@@ -773,9 +1011,9 @@ void QVEditPanel::createDrawPage()
 
     drawPage = new QWidget(stack);
 
-    auto *drawLayout = new QHBoxLayout(drawPage);
+    drawLayout = new QHBoxLayout(drawPage);
     drawLayout->setContentsMargins(0, 0, 0, 0);
-    drawLayout->setSpacing(2);
+    drawLayout->setSpacing(3);
 
     auto *toolGroup = new QButtonGroup(drawPage);
     for (const ToolPreset &preset : tools) {
@@ -802,7 +1040,9 @@ void QVEditPanel::createDrawPage()
         });
     }
 
+    drawLayout->addSpacing(4);
     drawLayout->addWidget(makeVerticalSeparator(drawPage));
+    drawLayout->addSpacing(4);
 
     struct ColorPreset
     {
@@ -873,62 +1113,61 @@ void QVEditPanel::createDrawPage()
         }
     });
 
+    drawLayout->addSpacing(4);
     drawLayout->addWidget(makeVerticalSeparator(drawPage));
+    drawLayout->addSpacing(4);
 
     auto *widthLabel = new QLabel(tr("Size"), drawPage);
     widthLabel->setFocusPolicy(Qt::NoFocus);
 
-    widthSlider = new AdjustSlider(defaultStrokeWidth, false, Qt::Horizontal, drawPage);
+    widthSlider = new AdjustSlider(defaultStrokeWidth, false, true, Qt::Horizontal, drawPage);
     widthSlider->setRange(minimumDrawWidth, maximumDrawWidth);
     widthSlider->setSingleStep(1);
     widthSlider->setPageStep(adjustPageStep);
     widthSlider->setValue(currentDrawSettings.width);
-    widthSlider->setMinimumWidth(44);
-    widthSlider->setMaximumWidth(96);
+    widthSlider->setMinimumWidth(84);
+    widthSlider->setMaximumWidth(160);
+    widthSlider->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     widthSlider->setToolTip(
-            tr("Stroke width ([ / ] keys or scroll to adjust, double-click to reset to %1 px)")
+            tr("Stroke width — drag (hold Shift for fine control), [ / ] keys, scroll to step, "
+               "double-click to reset to %1 px")
                     .arg(defaultStrokeWidth));
     widthSlider->setFocusPolicy(Qt::NoFocus);
 
-    widthSpin = new QSpinBox(drawPage);
-    widthSpin->setRange(minimumDrawWidth, maximumDrawWidth);
-    widthSpin->setValue(currentDrawSettings.width);
-    widthSpin->setSuffix(tr(" px"));
-    widthSpin->setFocusPolicy(Qt::NoFocus);
+    widthValueLabel = new ValueReadoutLabel(
+            tr("%1 px").arg(currentDrawSettings.width), [this](int delta) { stepDrawWidth(delta); },
+            [this]() {
+                if (widthSlider)
+                    widthSlider->setValue(defaultStrokeWidth);
+            },
+            drawPage);
+    widthValueLabel->setToolTip(tr("Stroke width — scroll to step, double-click to reset to %1 px")
+                                        .arg(defaultStrokeWidth));
 
     connect(widthSlider, &QSlider::valueChanged, this, [this](int value) {
-        const QSignalBlocker blocker(widthSpin);
-        widthSpin->setValue(value);
         userCustomizedDrawWidth = true;
         currentDrawSettings.width = value;
-        emit drawSettingsChanged(currentDrawSettings);
-    });
-    connect(widthSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int value) {
-        const QSignalBlocker blocker(widthSlider);
-        widthSlider->setValue(value);
-        userCustomizedDrawWidth = true;
-        currentDrawSettings.width = value;
+        updateDrawWidthLabel();
         emit drawSettingsChanged(currentDrawSettings);
     });
 
     drawLayout->addWidget(widthLabel);
-    drawLayout->addWidget(widthSlider);
-    drawLayout->addWidget(widthSpin);
+    drawLayout->addSpacing(2);
+    drawLayout->addWidget(widthSlider, 1);
+    drawLayout->addWidget(widthValueLabel);
     drawLayout->addStretch();
 
     const QString undoShortcut =
             QKeySequence(QKeySequence::Undo).toString(QKeySequence::NativeText);
     const QString redoShortcut =
             QKeySequence(QKeySequence::Redo).toString(QKeySequence::NativeText);
-    undoButton = new QPushButton(tr("Undo"), drawPage);
-    undoButton->setFocusPolicy(Qt::NoFocus);
+    undoButton = new CompactFlatButton(tr("Undo"), drawPage);
     undoButton->setToolTip(
             tr("Undo last annotation (%1) · Redo (%2)").arg(undoShortcut, redoShortcut));
     undoButton->setEnabled(false);
     connect(undoButton, &QPushButton::clicked, this, &QVEditPanel::undoDrawingRequested);
 
-    clearButton = new QPushButton(tr("Clear"), drawPage);
-    clearButton->setFocusPolicy(Qt::NoFocus);
+    clearButton = new CompactFlatButton(tr("Clear"), drawPage);
     clearButton->setToolTip(tr("Remove all annotations"));
     clearButton->setEnabled(false);
     connect(clearButton, &QPushButton::clicked, this, &QVEditPanel::clearDrawingsRequested);
@@ -948,13 +1187,19 @@ void QVEditPanel::changeEvent(QEvent *event)
         updateCommitIcons();
     } else if (event->type() == QEvent::FontChange || event->type() == QEvent::ApplicationFontChange
                || event->type() == QEvent::StyleChange) {
-        updateAdjustReadoutWidths();
+        updateReadoutWidths();
         updateThemeIcons();
         updateCommitIcons();
         updateGeometry();
     }
 
     QWidget::changeEvent(event);
+}
+
+void QVEditPanel::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    updateResponsiveLayout();
 }
 
 void QVEditPanel::setMode(QVGraphicsView::EditMode mode)
@@ -982,6 +1227,7 @@ void QVEditPanel::setMode(QVGraphicsView::EditMode mode)
         break;
     case QVGraphicsView::EditMode::Draw:
         setDrawHistoryCount(0);
+        updateDrawWidthLabel();
         emit drawSettingsChanged(currentDrawSettings);
         targetPage = drawPage;
         break;
@@ -989,15 +1235,9 @@ void QVEditPanel::setMode(QVGraphicsView::EditMode mode)
         return;
     }
 
-    // Collapse unused pages so each mode sizes strictly to its own controls
-    for (int i = 0; i < stack->count(); ++i) {
-        QWidget *page = stack->widget(i);
-        const QSizePolicy::Policy policy =
-                page == targetPage ? QSizePolicy::Preferred : QSizePolicy::Ignored;
-        page->setSizePolicy(policy, policy);
-    }
-
+    currentMode = mode;
     stack->setCurrentWidget(targetPage);
+    updateResponsiveLayout();
     stack->updateGeometry();
     updateGeometry();
 }
@@ -1013,16 +1253,21 @@ void QVEditPanel::setImageSize(const QSize &imageSize)
     if (widthSlider) {
         static_cast<AdjustSlider *>(widthSlider)->setDefaultValue(defaultStrokeWidth);
         widthSlider->setToolTip(
-                tr("Stroke width ([ / ] keys or scroll to adjust, double-click to reset to %1 px)")
+                tr("Stroke width — drag (hold Shift for fine control), [ / ] keys, scroll to step, "
+                   "double-click to reset to %1 px")
+                        .arg(defaultStrokeWidth));
+    }
+    if (widthValueLabel) {
+        widthValueLabel->setToolTip(
+                tr("Stroke width — scroll to step, double-click to reset to %1 px")
                         .arg(defaultStrokeWidth));
     }
 
-    if (!userCustomizedDrawWidth && widthSlider && widthSpin) {
+    if (!userCustomizedDrawWidth && widthSlider) {
         const QSignalBlocker sliderBlocker(widthSlider);
-        const QSignalBlocker spinBlocker(widthSpin);
         widthSlider->setValue(defaultStrokeWidth);
-        widthSpin->setValue(defaultStrokeWidth);
         currentDrawSettings.width = defaultStrokeWidth;
+        updateDrawWidthLabel();
         emit drawSettingsChanged(currentDrawSettings);
     }
 }
@@ -1060,10 +1305,10 @@ void QVEditPanel::setDrawHistoryCount(int count)
 
 void QVEditPanel::stepDrawWidth(int delta)
 {
-    if (!widthSpin || delta == 0)
+    if (!widthSlider || delta == 0)
         return;
 
-    widthSpin->setValue(qBound(minimumDrawWidth, widthSpin->value() + delta, maximumDrawWidth));
+    widthSlider->setValue(qBound(minimumDrawWidth, widthSlider->value() + delta, maximumDrawWidth));
 }
 
 int QVEditPanel::brightness() const
@@ -1153,7 +1398,16 @@ void QVEditPanel::updateAdjustLabels()
     setHasChanges(anyModified);
 }
 
-void QVEditPanel::updateAdjustReadoutWidths()
+void QVEditPanel::updateDrawWidthLabel()
+{
+    if (!widthValueLabel)
+        return;
+
+    widthValueLabel->setText(tr("%1 px").arg(currentDrawSettings.width));
+    setLabelBold(widthValueLabel, currentDrawSettings.width != defaultStrokeWidth);
+}
+
+void QVEditPanel::updateReadoutWidths()
 {
     QFont boldFont = font();
     boldFont.setBold(true);
@@ -1166,6 +1420,104 @@ void QVEditPanel::updateAdjustReadoutWidths()
         if (control->valueLabel)
             control->valueLabel->setFixedWidth(readoutWidth);
     }
+
+    if (widthValueLabel) {
+        const int drawWidth =
+                boldMetrics.horizontalAdvance(tr("%1 px").arg(maximumDrawWidth)) + readoutPadding;
+        widthValueLabel->setFixedWidth(drawWidth);
+    }
+}
+
+QSize QVEditPanel::minimumSizeHint() const
+{
+    const QSize hint = QWidget::minimumSizeHint();
+    return QSize(qMin(hint.width(), 440), hint.height());
+}
+
+void QVEditPanel::updateResponsiveLayout()
+{
+    if (!commitContainer || !mainRowLayout || !compactRowLayout)
+        return;
+
+    int threshold = compactDrawWidth;
+    if (currentMode == QVGraphicsView::EditMode::Crop)
+        threshold = compactCropWidth;
+    else if (currentMode == QVGraphicsView::EditMode::Adjust)
+        threshold = compactAdjustWidth;
+
+    const int currentWidth = width();
+    if (currentWidth <= 0)
+        return;
+
+    const bool shouldBeCompact = compactLayout ? (currentWidth < threshold + compactHysteresis)
+                                               : (currentWidth < threshold);
+    setCompactLayout(shouldBeCompact);
+    syncDrawActionPlacement();
+}
+
+void QVEditPanel::setCompactLayout(bool compact)
+{
+    if (compactLayout == compact || !commitContainer || !mainRowLayout || !compactRowLayout)
+        return;
+
+    compactLayout = compact;
+
+    if (compact) {
+        mainRowLayout->removeWidget(commitContainer);
+        if (commitSeparator)
+            commitSeparator->hide();
+        compactRowLayout->addStretch(1);
+        compactRowLayout->addWidget(commitContainer, 0, Qt::AlignVCenter);
+        if (auto *bodyLayout = qobject_cast<QVBoxLayout *>(compactRowLayout->parent()))
+            bodyLayout->setSpacing(5);
+    } else {
+        syncDrawActionPlacement();
+        compactRowLayout->removeWidget(commitContainer);
+        while (QLayoutItem *item = compactRowLayout->takeAt(0))
+            delete item;
+        if (commitSeparator)
+            commitSeparator->show();
+        mainRowLayout->addWidget(commitContainer, 0, Qt::AlignVCenter);
+        if (auto *bodyLayout = qobject_cast<QVBoxLayout *>(compactRowLayout->parent()))
+            bodyLayout->setSpacing(0);
+    }
+
+    syncDrawActionPlacement();
+    updateGeometry();
+}
+
+void QVEditPanel::syncDrawActionPlacement()
+{
+    if (!undoButton || !clearButton || !drawLayout || !compactRowLayout)
+        return;
+
+    const bool wantInCompactRow = compactLayout && currentMode == QVGraphicsView::EditMode::Draw;
+    if (drawActionsInCompactRow == wantInCompactRow)
+        return;
+
+    drawActionsInCompactRow = wantInCompactRow;
+    if (wantInCompactRow) {
+        drawLayout->removeWidget(undoButton);
+        drawLayout->removeWidget(clearButton);
+        undoButton->setParent(this);
+        clearButton->setParent(this);
+        compactRowLayout->insertWidget(0, undoButton, 0, Qt::AlignVCenter);
+        compactRowLayout->insertWidget(1, clearButton, 0, Qt::AlignVCenter);
+        undoButton->show();
+        clearButton->show();
+    } else {
+        compactRowLayout->removeWidget(undoButton);
+        compactRowLayout->removeWidget(clearButton);
+        undoButton->setParent(drawPage);
+        clearButton->setParent(drawPage);
+        drawLayout->addWidget(undoButton);
+        drawLayout->addWidget(clearButton);
+        undoButton->show();
+        clearButton->show();
+    }
+
+    drawPage->updateGeometry();
+    updateGeometry();
 }
 
 void QVEditPanel::updateThemeIcons()

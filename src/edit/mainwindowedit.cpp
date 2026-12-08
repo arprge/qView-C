@@ -7,7 +7,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QImageWriter>
-#include <QLayout>
+#include <QBoxLayout>
 #include <QMessageBox>
 #include <QPixmap>
 #include <QSettings>
@@ -56,7 +56,12 @@ void MainWindow::ensureEditPanel()
 
     editPanel = new QVEditPanel(this);
     editPanel->hide();
-    centralWidget()->layout()->addWidget(editPanel);
+    if (auto *boxLayout = qobject_cast<QBoxLayout *>(centralWidget()->layout())) {
+        boxLayout->setStretchFactor(graphicsView, 1);
+        boxLayout->addWidget(editPanel, 0);
+    } else {
+        centralWidget()->layout()->addWidget(editPanel);
+    }
 
     connect(graphicsView, &QVGraphicsView::cropRectChanged, editPanel,
             &QVEditPanel::setCropDimensions);
@@ -147,8 +152,8 @@ void MainWindow::saveEditedCopy(const QPixmap &editedPixmap)
     if (targetDir.isEmpty() || !QDir(targetDir).exists()) {
         QSettings settings;
         settings.beginGroup(QStringLiteral("recents"));
-        targetDir = settings.value(QStringLiteral("lastFileDialogDir"), QDir::homePath())
-                            .toString();
+        targetDir =
+                settings.value(QStringLiteral("lastFileDialogDir"), QDir::homePath()).toString();
     }
 
     auto *saveDialog = new QFileDialog(this, tr("Save Edited Copy As..."));

@@ -11,13 +11,14 @@
 #include <array>
 
 class QAction;
+class QFrame;
 class QGridLayout;
 class QHBoxLayout;
 class QLabel;
 class QMenu;
 class QPushButton;
+class QResizeEvent;
 class QSlider;
-class QSpinBox;
 class QStackedWidget;
 class QToolButton;
 
@@ -42,6 +43,7 @@ public:
     int warmth() const;
 
     QVGraphicsView::DrawSettings drawSettings() const { return currentDrawSettings; }
+    QSize minimumSizeHint() const override;
 
 signals:
     void cropAspectRatioChanged(const QSizeF &aspect);
@@ -56,6 +58,7 @@ signals:
 
 protected:
     void changeEvent(QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
     struct AdjustControl
@@ -70,7 +73,7 @@ private:
     void createCropPage();
     void createAdjustPage();
     void createDrawPage();
-    void createCommitActions(QHBoxLayout *parentLayout);
+    void createCommitActions();
     void createAdjustControl(QGridLayout *grid, int row, int columnGroup, const QString &labelText,
                              AdjustControl &control);
 
@@ -80,12 +83,25 @@ private:
     void setHasChanges(bool modified);
     void updateCommitIcons();
     void updateAdjustLabels();
-    void updateAdjustReadoutWidths();
+    void updateDrawWidthLabel();
+    void updateReadoutWidths();
     void updateThemeIcons();
     void updateColorButtons();
+    void updateResponsiveLayout();
+    void setCompactLayout(bool compact);
+    void syncDrawActionPlacement();
 
     static QIcon createToolIcon(ToolIcon type, const QColor &color);
     static QIcon createActionIcon(ActionIcon type, const QColor &color);
+
+    QVGraphicsView::EditMode currentMode = QVGraphicsView::EditMode::Crop;
+    QHBoxLayout *mainRowLayout = nullptr;
+    QHBoxLayout *compactRowLayout = nullptr;
+    QHBoxLayout *drawLayout = nullptr;
+    QFrame *commitSeparator = nullptr;
+    QWidget *commitContainer = nullptr;
+    bool compactLayout = false;
+    bool drawActionsInCompactRow = false;
 
     QStackedWidget *stack = nullptr;
 
@@ -111,7 +127,7 @@ private:
     QList<QColor> presetColors;
     QToolButton *customColorButton = nullptr;
     QSlider *widthSlider = nullptr;
-    QSpinBox *widthSpin = nullptr;
+    QLabel *widthValueLabel = nullptr;
     int defaultStrokeWidth = 4;
     bool userCustomizedDrawWidth = false;
     QPushButton *undoButton = nullptr;

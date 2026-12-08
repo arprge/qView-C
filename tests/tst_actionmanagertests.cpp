@@ -377,14 +377,13 @@ void ActionManagerTests::testEditPanelDrawBehavior()
     panel.setImageSize(QSize(400, 300));
     QCOMPARE(panel.drawSettings().width, 2);
 
-    // Stroke width spin/slider should allow 3 and 5 without snapping to default 4
-    QSpinBox *widthSpin = panel.findChild<QSpinBox *>();
+    // Stroke width slider should allow 3 and 5 without snapping to default 4
     QSlider *widthSlider = findSliderByToolTip(panel, QStringLiteral("Stroke width"));
-    QVERIFY(widthSpin && widthSlider);
-    widthSpin->setValue(3);
+    QVERIFY(widthSlider);
+    widthSlider->setValue(3);
     QCOMPARE(panel.drawSettings().width, 3);
     QCOMPARE(widthSlider->value(), 3);
-    widthSpin->setValue(5);
+    widthSlider->setValue(5);
     QCOMPARE(panel.drawSettings().width, 5);
     QCOMPARE(widthSlider->value(), 5);
 
@@ -398,11 +397,30 @@ void ActionManagerTests::testEditPanelDrawBehavior()
     panel.stepDrawWidth(200);
     QCOMPARE(panel.drawSettings().width, 100);
 
-    // Ensure the Draw panel fits cleanly at standard widths as a single slim row
-    QVERIFY2(panel.minimumSizeHint().width() <= 820,
-             qPrintable(QString("Draw panel too wide: %1").arg(panel.minimumSizeHint().width())));
-    QVERIFY2(panel.minimumSizeHint().height() < 80,
-             qPrintable(QString("Draw panel too tall: %1").arg(panel.minimumSizeHint().height())));
+    // At normal desktop width, Draw panel hugs its single-row height (shorter than 2-row Adjust)
+    panel.resize(900, 40);
+    QApplication::processEvents();
+    const int drawHeight = panel.sizeHint().height();
+    panel.setMode(QVGraphicsView::EditMode::Adjust);
+    const int adjustHeight = panel.sizeHint().height();
+    panel.setMode(QVGraphicsView::EditMode::Draw);
+    QVERIFY2(drawHeight < adjustHeight,
+             qPrintable(QString("Draw panel height (%1) should be shorter than Adjust (%2)")
+                                .arg(drawHeight)
+                                .arg(adjustHeight)));
+    QVERIFY2(drawHeight < 52,
+             qPrintable(QString("Single-row Draw panel too tall: %1").arg(drawHeight)));
+
+    // Narrow tiling WM width wraps cleanly to a compact two-row layout without cramping
+    panel.resize(540, panel.sizeHint().height());
+    QApplication::processEvents();
+    QVERIFY2(panel.minimumSizeHint().width() <= 500,
+             qPrintable(QString("Compact Draw panel too wide: %1")
+                                .arg(panel.minimumSizeHint().width())));
+    QVERIFY2(panel.sizeHint().height() > drawHeight,
+             qPrintable(QString("Compact Draw panel should wrap to two rows (got %1 vs %2)")
+                                .arg(panel.sizeHint().height())
+                                .arg(drawHeight)));
 }
 
 void ActionManagerTests::testEditPanelCommitWorkflow()
