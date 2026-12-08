@@ -38,6 +38,9 @@ constexpr qreal drawingZValue = 5.0;
 constexpr qreal clickDotSegment = 0.01;
 constexpr qreal degenerateDrawingThreshold = 1.0;
 
+constexpr int cropNudgeStep = 1;
+constexpr int cropFastNudgeStep = 10;
+
 constexpr qreal pi = 3.14159265358979323846;
 constexpr qreal snapAngleIncrement = pi / 4.0;
 
@@ -69,7 +72,7 @@ QPointF constrainedDrawingTarget(const QPointF &start, const QPointF &current,
 void QVGraphicsView::setupEditOverlay()
 {
     cropDimItem = new QGraphicsPathItem();
-    cropDimItem->setBrush(QColor(0, 0, 0, 110));
+    cropDimItem->setBrush(QColor(0, 0, 0, 135));
     cropDimItem->setPen(Qt::NoPen);
     cropDimItem->setZValue(10);
     cropDimItem->setAcceptedMouseButtons(Qt::NoButton);
@@ -78,9 +81,8 @@ void QVGraphicsView::setupEditOverlay()
 
     cropSelectionItem = new QGraphicsRectItem();
     cropSelectionItem->setBrush(Qt::NoBrush);
-    // Solid, thicker border (cosmetic: constant on-screen width at any zoom) with a dark
-    // outline behind it so it stays visible on both light and dark images.
-    QPen cropPen(QColor(255, 255, 255, 255), 2, Qt::SolidLine);
+    // Crisp 1px white border with a subtle dark hairline behind it for contrast on any image
+    QPen cropPen(QColor(255, 255, 255, 235), 1, Qt::SolidLine);
     cropPen.setCosmetic(true);
     cropSelectionItem->setPen(cropPen);
     cropSelectionItem->setZValue(11);
@@ -89,16 +91,16 @@ void QVGraphicsView::setupEditOverlay()
     scene()->addItem(cropSelectionItem);
 
     cropOutlineItem = new QGraphicsRectItem(cropSelectionItem);
-    QPen outlinePen(QColor(0, 0, 0, 170), 4, Qt::SolidLine);
+    QPen outlinePen(QColor(0, 0, 0, 140), 2.5, Qt::SolidLine);
     outlinePen.setCosmetic(true);
     cropOutlineItem->setPen(outlinePen);
     cropOutlineItem->setBrush(Qt::NoBrush);
     cropOutlineItem->setZValue(-1);
     cropOutlineItem->setAcceptedMouseButtons(Qt::NoButton);
 
-    // Subtle rule-of-thirds composition grid inside the crop selection
+    // Subtle rule-of-thirds composition grid (shown dynamically while dragging)
     cropGridOutlineItem = new QGraphicsPathItem(cropSelectionItem);
-    QPen gridOutlinePen(QColor(0, 0, 0, 80), 2, Qt::SolidLine);
+    QPen gridOutlinePen(QColor(0, 0, 0, 75), 2, Qt::SolidLine);
     gridOutlinePen.setCosmetic(true);
     cropGridOutlineItem->setPen(gridOutlinePen);
     cropGridOutlineItem->setBrush(Qt::NoBrush);
@@ -106,20 +108,84 @@ void QVGraphicsView::setupEditOverlay()
     cropGridOutlineItem->setAcceptedMouseButtons(Qt::NoButton);
 
     cropGridItem = new QGraphicsPathItem(cropSelectionItem);
-    QPen gridPen(QColor(255, 255, 255, 110), 1, Qt::SolidLine);
+    QPen gridPen(QColor(255, 255, 255, 135), 1, Qt::SolidLine);
     gridPen.setCosmetic(true);
     cropGridItem->setPen(gridPen);
     cropGridItem->setBrush(Qt::NoBrush);
     cropGridItem->setZValue(-0.4);
     cropGridItem->setAcceptedMouseButtons(Qt::NoButton);
 
-    // Square grips that keep a constant on-screen size regardless of zoom
-    for (auto &handleItem : cropHandleItems) {
-        handleItem = new QGraphicsRectItem(QRectF(-6, -6, 12, 12), cropSelectionItem);
+    // Modern L-shaped corner brackets and slim edge-midpoint bars (constant on-screen size)
+    constexpr qreal cornerArm = 14.0;
+    constexpr qreal edgeHalfLen = 8.0;
+    const auto makeHandlePath = [cornerArm, edgeHalfLen](std::size_t index) {
+        QPainterPath path;
+        switch (index) {
+        case 0: // Top-left corner
+            path.moveTo(0.0, cornerArm);
+            path.lineTo(0.0, 0.0);
+            path.lineTo(cornerArm, 0.0);
+            break;
+        case 1: // Top edge midpoint
+            path.moveTo(-edgeHalfLen, 0.0);
+            path.lineTo(edgeHalfLen, 0.0);
+            break;
+        case 2: // Top-right corner
+            path.moveTo(-cornerArm, 0.0);
+            path.lineTo(0.0, 0.0);
+            path.lineTo(0.0, cornerArm);
+            break;
+        case 3: // Right edge midpoint
+            path.moveTo(0.0, -edgeHalfLen);
+            path.lineTo(0.0, edgeHalfLen);
+            break;
+        case 4: // Bottom-right corner
+            path.moveTo(0.0, -cornerArm);
+            path.lineTo(0.0, 0.0);
+            path.lineTo(-cornerArm, 0.0);
+            break;
+        case 5: // Bottom edge midpoint
+            path.moveTo(-edgeHalfLen, 0.0);
+            path.lineTo(edgeHalfLen, 0.0);
+            break;
+        case 6: // Bottom-left corner
+            path.moveTo(cornerArm, 0.0);
+            path.lineTo(0.0, 0.0);
+            path.lineTo(0.0, -cornerArm);
+            break;
+        case 7: // Left edge midpoint
+            path.moveTo(0.0, -edgeHalfLen);
+            path.lineTo(0.0, edgeHalfLen);
+            break;
+        default:
+            break;
+        }
+        return path;
+    };
+
+    const QPen handlePen(QColor(255, 255, 255, 250), 3.0, Qt::SolidLine, Qt::RoundCap,
+                         Qt::RoundJoin);
+    const QPen handleOutlinePen(QColor(0, 0, 0, 155), 5.0, Qt::SolidLine, Qt::RoundCap,
+                                Qt::RoundJoin);
+
+    for (std::size_t i = 0; i < cropHandleItems.size(); ++i) {
+        const QPainterPath handlePath = makeHandlePath(i);
+
+        auto *handleItem = new QGraphicsPathItem(handlePath, cropSelectionItem);
         handleItem->setFlag(QGraphicsItem::ItemIgnoresTransformations);
-        handleItem->setBrush(Qt::white);
-        handleItem->setPen(QPen(QColor(0, 0, 0, 220), 1));
+        handleItem->setPen(handlePen);
+        handleItem->setBrush(Qt::NoBrush);
+        handleItem->setZValue(1.0);
         handleItem->setAcceptedMouseButtons(Qt::NoButton);
+
+        auto *outlineItem = new QGraphicsPathItem(handlePath, handleItem);
+        outlineItem->setPen(handleOutlinePen);
+        outlineItem->setBrush(Qt::NoBrush);
+        outlineItem->setZValue(-1.0);
+        outlineItem->setAcceptedMouseButtons(Qt::NoButton);
+
+        cropHandleItems.at(i) = handleItem;
+        cropHandleOutlineItems.at(i) = outlineItem;
     }
 
     adjustPreviewTimer = new QTimer(this);
@@ -148,6 +214,7 @@ bool QVGraphicsView::handleEditMousePress(QMouseEvent *event)
             cropDragStartScene = scenePos;
             cropRectAtDragStart = cropRect;
             updateCropCursor(cropDragHandle);
+            updateCropOverlay();
         }
         event->accept();
         return true;
@@ -185,10 +252,13 @@ bool QVGraphicsView::handleEditMouseMove(QMouseEvent *event)
 bool QVGraphicsView::handleEditMouseRelease(QMouseEvent *event)
 {
     if (editMode == EditMode::Crop && event->button() == Qt::LeftButton) {
+        const bool wasDragging = cropDragging;
         if (cropDragging)
             dragCropTo(mapToScene(event->pos()), event->modifiers().testFlag(Qt::ShiftModifier));
         cropDragging = false;
         cropDragHandle = CropHandle::None;
+        if (wasDragging)
+            updateCropOverlay();
         updateCropCursor(cropHandleAt(mapToScene(event->pos())));
         event->accept();
         return true;
@@ -212,7 +282,11 @@ bool QVGraphicsView::handleEditShortcutOverride(QEvent *event)
     const Qt::KeyboardModifiers baseModifiers = keyEvent->modifiers() & ~Qt::KeypadModifier;
     const bool isCommitEnter = (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter)
             && (baseModifiers == Qt::NoModifier || baseModifiers == Qt::ControlModifier);
-    if (isCommitEnter || keyEvent->key() == Qt::Key_Escape
+    const bool isCropNudge = editMode == EditMode::Crop
+            && (keyEvent->key() == Qt::Key_Left || keyEvent->key() == Qt::Key_Right
+                || keyEvent->key() == Qt::Key_Up || keyEvent->key() == Qt::Key_Down)
+            && (baseModifiers == Qt::NoModifier || baseModifiers == Qt::ShiftModifier);
+    if (isCommitEnter || keyEvent->key() == Qt::Key_Escape || isCropNudge
         || (editMode == EditMode::Draw && keyEvent->matches(QKeySequence::Undo))) {
         keyEvent->accept();
         return true;
@@ -240,6 +314,29 @@ void QVGraphicsView::keyPressEvent(QKeyEvent *event)
             cancelEdit();
             event->accept();
             return;
+        }
+
+        if (editMode == EditMode::Crop && hasCropSelection) {
+            const int step = event->modifiers().testFlag(Qt::ShiftModifier) ? cropFastNudgeStep
+                                                                            : cropNudgeStep;
+            qreal dx = 0.0;
+            qreal dy = 0.0;
+            if (event->key() == Qt::Key_Left)
+                dx = -step;
+            else if (event->key() == Qt::Key_Right)
+                dx = step;
+            else if (event->key() == Qt::Key_Up)
+                dy = -step;
+            else if (event->key() == Qt::Key_Down)
+                dy = step;
+
+            if (dx != 0.0 || dy != 0.0) {
+                const QRectF bounds = loadedPixmapItem->boundingRect();
+                cropRect = dragCropMove(cropRect, bounds, dx, dy);
+                updateCropOverlay();
+                event->accept();
+                return;
+            }
         }
 
         if (editMode == EditMode::Draw && event->matches(QKeySequence::Undo)) {
@@ -940,9 +1037,11 @@ void QVGraphicsView::updateCropOverlay()
     cropSelectionItem->setRect(cropRect);
     cropOutlineItem->setRect(cropRect);
 
-    // Rule-of-thirds composition lines
+    // Show rule-of-thirds composition lines dynamically while dragging so the image stays clean
+    // at rest
     QPainterPath gridPath;
-    if (cropRect.width() >= cropGridMinimumSize && cropRect.height() >= cropGridMinimumSize) {
+    if (cropDragging && cropRect.width() >= cropGridMinimumSize
+        && cropRect.height() >= cropGridMinimumSize) {
         const qreal x1 = cropRect.left() + cropRect.width() / 3.0;
         const qreal x2 = cropRect.left() + (cropRect.width() * 2.0) / 3.0;
         const qreal y1 = cropRect.top() + cropRect.height() / 3.0;
@@ -976,8 +1075,20 @@ void QVGraphicsView::updateCropOverlay()
           QPointF(cropRect.left(), center.y()) }
     };
 
-    for (std::size_t i = 0; i < points.size(); ++i)
+    const qreal scale = qMax(qAbs(transform().m11()), 0.0001);
+    constexpr qreal minEdgeBarScreenSpan = 48.0;
+    const bool showHorizontalEdgeBars = cropRect.width() * scale >= minEdgeBarScreenSpan;
+    const bool showVerticalEdgeBars = cropRect.height() * scale >= minEdgeBarScreenSpan;
+
+    for (std::size_t i = 0; i < points.size(); ++i) {
         cropHandleItems.at(i)->setPos(cropSelectionItem->mapFromScene(points.at(i)));
+        if (i == 1 || i == 5)
+            cropHandleItems.at(i)->setVisible(showHorizontalEdgeBars);
+        else if (i == 3 || i == 7)
+            cropHandleItems.at(i)->setVisible(showVerticalEdgeBars);
+        else
+            cropHandleItems.at(i)->setVisible(true);
+    }
 
     emit cropRectChanged(cropPixelRect(), getLoadedPixmap().size());
 }

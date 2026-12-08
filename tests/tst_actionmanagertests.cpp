@@ -258,9 +258,21 @@ void ActionManagerTests::testEditPanelCropBehavior()
     QCOMPARE(ratioSpy.count(), 1);
     QCOMPARE(ratioSpy.at(0).at(0).toSizeF(), QSizeF(1, 1));
 
+    // Clicking a non-square preset again flips between landscape and portrait (16:9 <-> 9:16)
+    QToolButton *widePreset = findVisibleToolButton(panel, QStringLiteral("16:9"));
+    QVERIFY(widePreset);
+    widePreset->click();
+    QCOMPARE(ratioSpy.count(), 2);
+    QCOMPARE(ratioSpy.at(1).at(0).toSizeF(), QSizeF(16, 9));
+    widePreset->click();
+    QCOMPARE(ratioSpy.count(), 3);
+    QCOMPARE(ratioSpy.at(2).at(0).toSizeF(), QSizeF(9, 16));
+    QCOMPARE(widePreset->text(), QStringLiteral("9:16"));
+
     QSignalSpy resetCropSpy(&panel, &QVEditPanel::resetCropRequested);
     cropResetButton->click();
     QCOMPARE(resetCropSpy.count(), 1);
+    QCOMPARE(widePreset->text(), QStringLiteral("16:9"));
 }
 
 void ActionManagerTests::testEditPanelAdjustBehavior()

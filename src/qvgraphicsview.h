@@ -258,7 +258,8 @@ private:
     // (0,0) = Free, (-1,-1) = Original image aspect, (w,h) = fixed
     QSizeF cropAspectRatio{ 0.0, 0.0 };
     CropHandles cropDragHandle = CropHandle::None;
-    std::array<QGraphicsRectItem *, 8> cropHandleItems{};
+    std::array<QGraphicsPathItem *, 8> cropHandleItems{};
+    std::array<QGraphicsPathItem *, 8> cropHandleOutlineItems{};
     QGraphicsRectItem *cropOutlineItem = nullptr;
     QGraphicsPathItem *cropGridItem = nullptr;
     QGraphicsPathItem *cropGridOutlineItem = nullptr;

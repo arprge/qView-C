@@ -288,8 +288,10 @@ void QVEditPanel::createCropPage()
         { { tr("Free"), tr("Freeform crop (hold Shift for 1:1 square)"), QSizeF(0, 0) },
           { tr("Original"), tr("Lock to original image aspect ratio"), QSizeF(-1, -1) },
           { QStringLiteral("1:1"), tr("Square aspect ratio (1:1)"), QSizeF(1, 1) },
-          { QStringLiteral("4:3"), tr("Standard aspect ratio (4:3)"), QSizeF(4, 3) },
-          { QStringLiteral("16:9"), tr("Widescreen aspect ratio (16:9)"), QSizeF(16, 9) } }
+          { QStringLiteral("4:3"),
+            tr("Standard aspect ratio (4:3 — click again to flip orientation)"), QSizeF(4, 3) },
+          { QStringLiteral("16:9"),
+            tr("Widescreen aspect ratio (16:9 — click again to flip orientation)"), QSizeF(16, 9) } }
     };
 
     cropPage = new QWidget(stack);
@@ -311,6 +313,9 @@ void QVEditPanel::createCropPage()
         button->setCheckable(true);
         button->setFocusPolicy(Qt::NoFocus);
         button->setChecked(firstPreset);
+        button->setProperty("baseLabel", preset.label);
+        button->setProperty("baseRatio", preset.ratio);
+        button->setProperty("flipped", false);
         firstPreset = false;
 
         aspectGroup->addButton(button);
@@ -318,11 +323,32 @@ void QVEditPanel::createCropPage()
         controlsRow->addWidget(button);
 
         const QSizeF ratio = preset.ratio;
-        connect(button, &QToolButton::clicked, this, [this, ratio]() {
+        const bool flippable =
+                ratio.width() > 0.0 && ratio.height() > 0.0 && ratio.width() != ratio.height();
+        connect(button, &QToolButton::clicked, this, [this, button, ratio, flippable]() {
+            const bool alreadyActive = cropPage->property("activeAspectButton")
+                                               .value<QObject *>()
+                    == button;
+            bool flipped = button->property("flipped").toBool();
+            if (flippable && alreadyActive) {
+                flipped = !flipped;
+                button->setProperty("flipped", flipped);
+                button->setText(flipped
+                                        ? QStringLiteral("%1:%2")
+                                                  .arg(qRound(ratio.height()))
+                                                  .arg(qRound(ratio.width()))
+                                        : button->property("baseLabel").toString());
+            }
+            cropPage->setProperty("activeAspectButton", QVariant::fromValue<QObject *>(button));
+
             if (cropResetButton && !ratio.isNull())
                 cropResetButton->setEnabled(true);
-            emit cropAspectRatioChanged(ratio);
+            emit cropAspectRatioChanged(flipped ? QSizeF(ratio.height(), ratio.width()) : ratio);
         });
+    }
+    if (!aspectButtons.isEmpty()) {
+        cropPage->setProperty("activeAspectButton",
+                              QVariant::fromValue<QObject *>(aspectButtons.first()));
     }
 
     controlsRow->addWidget(makeVerticalSeparator(cropPage));
@@ -339,8 +365,15 @@ void QVEditPanel::createCropPage()
     cropResetButton->setToolTip(tr("Reset crop to full image"));
     cropResetButton->setEnabled(false);
     connect(cropResetButton, &QPushButton::clicked, this, [this]() {
-        if (!aspectButtons.isEmpty())
+        for (QToolButton *button : aspectButtons) {
+            button->setProperty("flipped", false);
+            button->setText(button->property("baseLabel").toString());
+        }
+        if (!aspectButtons.isEmpty()) {
             aspectButtons.first()->setChecked(true);
+            cropPage->setProperty("activeAspectButton",
+                                  QVariant::fromValue<QObject *>(aspectButtons.first()));
+        }
         emit resetCropRequested();
     });
     controlsRow->addWidget(cropResetButton);
@@ -626,8 +659,15 @@ void QVEditPanel::setMode(QVGraphicsView::EditMode mode)
 
     switch (mode) {
     case QVGraphicsView::EditMode::Crop:
-        if (!aspectButtons.isEmpty())
+        for (QToolButton *button : aspectButtons) {
+            button->setProperty("flipped", false);
+            button->setText(button->property("baseLabel").toString());
+        }
+        if (!aspectButtons.isEmpty()) {
             aspectButtons.first()->setChecked(true);
+            cropPage->setProperty("activeAspectButton",
+                                  QVariant::fromValue<QObject *>(aspectButtons.first()));
+        }
         targetPage = cropPage;
         break;
     case QVGraphicsView::EditMode::Adjust:
