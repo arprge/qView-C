@@ -466,6 +466,7 @@ bool QVGraphicsView::beginEdit(EditMode mode)
     mousePressModifiers = Qt::NoModifier;
 
     editMode = mode;
+    setRenderHint(QPainter::Antialiasing, editMode == EditMode::Draw || editMode == EditMode::Crop);
 
     switch (editMode) {
     case EditMode::Crop:
@@ -787,7 +788,7 @@ void QVGraphicsView::finishDrawing(const QPointF &scenePos, bool constrain)
     updateDrawing(scenePos, constrain);
 
     if (activeDrawingItem && drawSettings.tool == DrawSettings::Tool::Pen && hasPenStrokeMoved) {
-        activePenPath.lineTo(scenePos);
+        activePenPath.quadTo(lastPenScenePos, scenePos);
         static_cast<QGraphicsPathItem *>(activeDrawingItem)->setPath(activePenPath);
     }
 
@@ -876,6 +877,7 @@ void QVGraphicsView::resetEditState()
     viewport()->setMouseTracking(false);
 
     editMode = EditMode::None;
+    setRenderHint(QPainter::Antialiasing, false);
     setDragMode(QGraphicsView::ScrollHandDrag);
     viewport()->setCursor(Qt::ArrowCursor);
 
