@@ -26,8 +26,10 @@ public:
     explicit QVEditPanel(QWidget *parent = nullptr);
 
     void setMode(QVGraphicsView::EditMode mode);
+    void setImageSize(const QSize &imageSize);
     void setCropDimensions(const QRect &rect, const QSize &imageSize);
     void setDrawHistoryCount(int count);
+    void stepDrawWidth(int delta);
 
     int brightness() const;
     int contrast() const;
@@ -100,6 +102,8 @@ private:
     QToolButton *customColorButton = nullptr;
     QSlider *widthSlider = nullptr;
     QSpinBox *widthSpin = nullptr;
+    int defaultStrokeWidth = 4;
+    bool userCustomizedDrawWidth = false;
     QPushButton *undoButton = nullptr;
     QPushButton *clearButton = nullptr;
 };

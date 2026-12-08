@@ -76,6 +76,8 @@ void MainWindow::ensureEditPanel()
             &QVGraphicsView::setAdjustPreview);
     connect(editPanel, &QVEditPanel::compareOriginalChanged, graphicsView,
             &QVGraphicsView::setAdjustCompareOriginal);
+    connect(graphicsView, &QVGraphicsView::drawWidthStepRequested, editPanel,
+            &QVEditPanel::stepDrawWidth);
 }
 
 void MainWindow::crop()
@@ -106,6 +108,7 @@ void MainWindow::onEditModeChanged(QVGraphicsView::EditMode mode)
     }
 
     ensureEditPanel();
+    editPanel->setImageSize(graphicsView->getLoadedPixmap().size());
     editPanel->setMode(mode);
     editPanel->show();
     disableActions();

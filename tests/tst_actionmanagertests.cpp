@@ -362,11 +362,18 @@ void ActionManagerTests::testEditPanelDrawBehavior()
     // Switching tool updates DrawSettings
     QToolButton *rectangleButton = findVisibleToolButton(panel, QStringLiteral("Rectangle"));
     QVERIFY(rectangleButton);
+    QCOMPARE(rectangleButton->toolButtonStyle(), Qt::ToolButtonIconOnly);
 
     QSignalSpy drawSpy(&panel, &QVEditPanel::drawSettingsChanged);
     rectangleButton->click();
     QCOMPARE(panel.drawSettings().tool, QVGraphicsView::DrawSettings::Tool::Rectangle);
     QCOMPARE(drawSpy.count(), 1);
+
+    // Resolution-aware default stroke width scales with image size before user customization
+    panel.setImageSize(QSize(3840, 2160));
+    QCOMPARE(panel.drawSettings().width, 9);
+    panel.setImageSize(QSize(400, 300));
+    QCOMPARE(panel.drawSettings().width, 2);
 
     // Stroke width spin/slider should allow 3 and 5 without snapping to default 4
     QSpinBox *widthSpin = panel.findChild<QSpinBox *>();
@@ -379,7 +386,19 @@ void ActionManagerTests::testEditPanelDrawBehavior()
     QCOMPARE(panel.drawSettings().width, 5);
     QCOMPARE(widthSlider->value(), 5);
 
-    // Ensure the Draw panel stays a single slim row vertically
+    // Manual width survives subsequent image-size updates and steps cleanly via stepDrawWidth
+    panel.setImageSize(QSize(3840, 2160));
+    QCOMPARE(panel.drawSettings().width, 5);
+    panel.stepDrawWidth(5);
+    QCOMPARE(panel.drawSettings().width, 10);
+    panel.stepDrawWidth(-200);
+    QCOMPARE(panel.drawSettings().width, 1);
+    panel.stepDrawWidth(200);
+    QCOMPARE(panel.drawSettings().width, 100);
+
+    // Ensure the Draw panel fits cleanly at standard widths as a single slim row
+    QVERIFY2(panel.minimumSizeHint().width() <= 820,
+             qPrintable(QString("Draw panel too wide: %1").arg(panel.minimumSizeHint().width())));
     QVERIFY2(panel.minimumSizeHint().height() < 80,
              qPrintable(QString("Draw panel too tall: %1").arg(panel.minimumSizeHint().height())));
 }

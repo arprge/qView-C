@@ -35,11 +35,15 @@ constexpr qreal minimumCropAspectBaseSize = 16.0;
 constexpr qreal cropGridMinimumSize = 24.0;
 
 constexpr qreal drawingZValue = 5.0;
+constexpr qreal drawCursorZValue = 12.0;
 constexpr qreal clickDotSegment = 0.01;
 constexpr qreal degenerateDrawingThreshold = 1.0;
+constexpr qreal minPenPointDistance = 0.75;
+constexpr qreal minCursorScreenDiameter = 6.0;
 
 constexpr int cropNudgeStep = 1;
 constexpr int cropFastNudgeStep = 10;
+constexpr int drawWidthFastStep = 5;
 
 constexpr qreal pi = 3.14159265358979323846;
 constexpr qreal snapAngleIncrement = pi / 4.0;
@@ -57,14 +61,12 @@ QPointF constrainedDrawingTarget(const QPointF &start, const QPointF &current,
 
         const qreal angle = qAtan2(delta.y(), delta.x());
         const qreal snappedAngle = qRound(angle / snapAngleIncrement) * snapAngleIncrement;
-        return start
-                + QPointF(length * qCos(snappedAngle), length * qSin(snappedAngle));
+        return start + QPointF(length * qCos(snappedAngle), length * qSin(snappedAngle));
     }
 
     // Constrain rectangles and ellipses to a square/circle
     const qreal side = qMax(qAbs(delta.x()), qAbs(delta.y()));
-    return start
-            + QPointF(delta.x() < 0.0 ? -side : side, delta.y() < 0.0 ? -side : side);
+    return start + QPointF(delta.x() < 0.0 ? -side : side, delta.y() < 0.0 ? -side : side);
 }
 
 } // namespace
@@ -188,20 +190,47 @@ void QVGraphicsView::setupEditOverlay()
         cropHandleOutlineItems.at(i) = outlineItem;
     }
 
+    // Live brush-size preview ring for Pen mode (exact stroke diameter in scene pixels)
+    drawCursorItem = new QGraphicsEllipseItem();
+    QPen cursorPen(QColor(255, 255, 255, 230), 1, Qt::SolidLine);
+    cursorPen.setCosmetic(true);
+    drawCursorItem->setPen(cursorPen);
+    drawCursorItem->setBrush(Qt::NoBrush);
+    drawCursorItem->setZValue(drawCursorZValue);
+    drawCursorItem->setAcceptedMouseButtons(Qt::NoButton);
+    drawCursorItem->hide();
+    scene()->addItem(drawCursorItem);
+
+    drawCursorOutlineItem = new QGraphicsEllipseItem(drawCursorItem);
+    QPen cursorOutlinePen(QColor(0, 0, 0, 160), 2.5, Qt::SolidLine);
+    cursorOutlinePen.setCosmetic(true);
+    drawCursorOutlineItem->setPen(cursorOutlinePen);
+    drawCursorOutlineItem->setBrush(Qt::NoBrush);
+    drawCursorOutlineItem->setZValue(-1);
+    drawCursorOutlineItem->setAcceptedMouseButtons(Qt::NoButton);
+
     adjustPreviewTimer = new QTimer(this);
     adjustPreviewTimer->setSingleShot(true);
     adjustPreviewTimer->setInterval(12);
     connect(adjustPreviewTimer, &QTimer::timeout, this, &QVGraphicsView::applyAdjustPreview);
 }
 
+void QVGraphicsView::leaveEvent(QEvent *event)
+{
+    QGraphicsView::leaveEvent(event);
+    hideDrawCursor();
+}
+
 void QVGraphicsView::updateEditEnterCursor()
 {
-    if (editMode == EditMode::Draw)
+    if (editMode == EditMode::Draw) {
         viewport()->setCursor(Qt::CrossCursor);
-    else if (editMode == EditMode::Crop)
+        updateDrawCursor(mapToScene(viewport()->mapFromGlobal(QCursor::pos())));
+    } else if (editMode == EditMode::Crop) {
         updateCropCursor(cropHandleAt(mapToScene(viewport()->mapFromGlobal(QCursor::pos()))));
-    else
+    } else {
         viewport()->setCursor(Qt::ArrowCursor);
+    }
 }
 
 bool QVGraphicsView::handleEditMousePress(QMouseEvent *event)
@@ -221,7 +250,9 @@ bool QVGraphicsView::handleEditMousePress(QMouseEvent *event)
     }
 
     if (editMode == EditMode::Draw && event->button() == Qt::LeftButton) {
-        beginDrawing(mapToScene(event->pos()));
+        const QPointF scenePos = mapToScene(event->pos());
+        updateDrawCursor(scenePos);
+        beginDrawing(scenePos);
         event->accept();
         return true;
     }
@@ -240,10 +271,14 @@ bool QVGraphicsView::handleEditMouseMove(QMouseEvent *event)
         return true;
     }
 
-    if (editMode == EditMode::Draw && isDrawing) {
-        updateDrawing(mapToScene(event->pos()), event->modifiers().testFlag(Qt::ShiftModifier));
-        event->accept();
-        return true;
+    if (editMode == EditMode::Draw) {
+        const QPointF scenePos = mapToScene(event->pos());
+        updateDrawCursor(scenePos);
+        if (isDrawing) {
+            updateDrawing(scenePos, event->modifiers().testFlag(Qt::ShiftModifier));
+            event->accept();
+            return true;
+        }
     }
 
     return false;
@@ -265,7 +300,9 @@ bool QVGraphicsView::handleEditMouseRelease(QMouseEvent *event)
     }
 
     if (editMode == EditMode::Draw && event->button() == Qt::LeftButton && isDrawing) {
-        finishDrawing(mapToScene(event->pos()), event->modifiers().testFlag(Qt::ShiftModifier));
+        const QPointF scenePos = mapToScene(event->pos());
+        finishDrawing(scenePos, event->modifiers().testFlag(Qt::ShiftModifier));
+        updateDrawCursor(scenePos);
         event->accept();
         return true;
     }
@@ -280,14 +317,21 @@ bool QVGraphicsView::handleEditShortcutOverride(QEvent *event)
 
     auto *keyEvent = static_cast<QKeyEvent *>(event);
     const Qt::KeyboardModifiers baseModifiers = keyEvent->modifiers() & ~Qt::KeypadModifier;
-    const bool isCommitEnter = (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter)
+    const bool isCommitEnter =
+            (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter)
             && (baseModifiers == Qt::NoModifier || baseModifiers == Qt::ControlModifier);
     const bool isCropNudge = editMode == EditMode::Crop
             && (keyEvent->key() == Qt::Key_Left || keyEvent->key() == Qt::Key_Right
                 || keyEvent->key() == Qt::Key_Up || keyEvent->key() == Qt::Key_Down)
             && (baseModifiers == Qt::NoModifier || baseModifiers == Qt::ShiftModifier);
-    if (isCommitEnter || keyEvent->key() == Qt::Key_Escape || isCropNudge
-        || (editMode == EditMode::Draw && keyEvent->matches(QKeySequence::Undo))) {
+    const bool isDrawShortcut = editMode == EditMode::Draw
+            && (keyEvent->matches(QKeySequence::Undo) || keyEvent->matches(QKeySequence::Redo)
+                || (keyEvent->key() == Qt::Key_Y && baseModifiers == Qt::ControlModifier)
+                || ((keyEvent->key() == Qt::Key_BracketLeft
+                     || keyEvent->key() == Qt::Key_BracketRight)
+                    && (baseModifiers == Qt::NoModifier || baseModifiers == Qt::ShiftModifier)));
+
+    if (isCommitEnter || keyEvent->key() == Qt::Key_Escape || isCropNudge || isDrawShortcut) {
         keyEvent->accept();
         return true;
     }
@@ -339,10 +383,26 @@ void QVGraphicsView::keyPressEvent(QKeyEvent *event)
             }
         }
 
-        if (editMode == EditMode::Draw && event->matches(QKeySequence::Undo)) {
-            undoLastDrawing();
-            event->accept();
-            return;
+        if (editMode == EditMode::Draw) {
+            if (event->matches(QKeySequence::Undo)) {
+                undoLastDrawing();
+                event->accept();
+                return;
+            }
+            if (event->matches(QKeySequence::Redo)
+                || (event->key() == Qt::Key_Y
+                    && (event->modifiers() & ~Qt::KeypadModifier) == Qt::ControlModifier)) {
+                redoLastDrawing();
+                event->accept();
+                return;
+            }
+            if (event->key() == Qt::Key_BracketLeft || event->key() == Qt::Key_BracketRight) {
+                const int step =
+                        event->modifiers().testFlag(Qt::ShiftModifier) ? drawWidthFastStep : 1;
+                emit drawWidthStepRequested(event->key() == Qt::Key_BracketRight ? step : -step);
+                event->accept();
+                return;
+            }
         }
     }
 
@@ -434,7 +494,9 @@ bool QVGraphicsView::beginEdit(EditMode mode)
         break;
     case EditMode::Draw:
         setDragMode(QGraphicsView::NoDrag);
+        viewport()->setMouseTracking(true);
         viewport()->setCursor(Qt::CrossCursor);
+        updateDrawCursor(mapToScene(viewport()->mapFromGlobal(QCursor::pos())));
         break;
     case EditMode::None:
         break;
@@ -462,9 +524,9 @@ QPixmap QVGraphicsView::renderEditedPixmap() const
     case EditMode::Adjust:
         if (!hasPendingAdjustments())
             return {};
-        return QPixmap::fromImage(QVImageCore::applyAdjustments(
-                editBaseImage, pendingBrightness, pendingContrast, pendingSaturation,
-                pendingWarmth));
+        return QPixmap::fromImage(QVImageCore::applyAdjustments(editBaseImage, pendingBrightness,
+                                                                pendingContrast, pendingSaturation,
+                                                                pendingWarmth));
     case EditMode::Draw:
         if (drawingItems.isEmpty())
             return {};
@@ -548,24 +610,91 @@ void QVGraphicsView::setAdjustCompareOriginal(bool showOriginal)
     }
 }
 
+void QVGraphicsView::setDrawSettings(const DrawSettings &settings)
+{
+    drawSettings = settings;
+    if (editMode == EditMode::Draw) {
+        const QPoint viewportPos = viewport()->mapFromGlobal(QCursor::pos());
+        if (viewport()->rect().contains(viewportPos))
+            updateDrawCursor(mapToScene(viewportPos));
+        else
+            hideDrawCursor();
+    }
+}
+
 void QVGraphicsView::undoLastDrawing()
 {
     if (drawingItems.isEmpty())
         return;
 
-    delete drawingItems.takeLast();
+    QGraphicsItem *item = drawingItems.takeLast();
+    item->hide();
+    redoDrawingItems.append(item);
     emit drawingCountChanged(drawingItems.size());
+}
+
+void QVGraphicsView::redoLastDrawing()
+{
+    if (redoDrawingItems.isEmpty())
+        return;
+
+    QGraphicsItem *item = redoDrawingItems.takeLast();
+    item->show();
+    drawingItems.append(item);
+    emit drawingCountChanged(drawingItems.size());
+}
+
+void QVGraphicsView::clearRedoDrawings()
+{
+    qDeleteAll(redoDrawingItems);
+    redoDrawingItems.clear();
+}
+
+void QVGraphicsView::updateDrawCursor(const QPointF &scenePos)
+{
+    if (!drawCursorItem || !drawCursorOutlineItem)
+        return;
+
+    if (editMode != EditMode::Draw || drawSettings.tool != DrawSettings::Tool::Pen) {
+        hideDrawCursor();
+        return;
+    }
+
+    const qreal scale = qMax(qAbs(transform().m11()), 0.0001);
+    const qreal diameter = qMax(1.0, static_cast<qreal>(drawSettings.width));
+    if (diameter * scale < minCursorScreenDiameter) {
+        hideDrawCursor();
+        return;
+    }
+
+    const qreal radius = diameter / 2.0;
+    const QRectF ringRect(-radius, -radius, diameter, diameter);
+    drawCursorItem->setRect(ringRect);
+    drawCursorOutlineItem->setRect(ringRect);
+    drawCursorItem->setPos(scenePos);
+    drawCursorItem->show();
+}
+
+void QVGraphicsView::hideDrawCursor()
+{
+    if (drawCursorItem)
+        drawCursorItem->hide();
 }
 
 QPen QVGraphicsView::makeDrawingPen() const
 {
-    QPen pen(drawSettings.color, drawSettings.width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-    return pen;
+    const bool crispCorners = drawSettings.tool == DrawSettings::Tool::Rectangle;
+    return QPen(drawSettings.color, drawSettings.width, Qt::SolidLine,
+                crispCorners ? Qt::SquareCap : Qt::RoundCap,
+                crispCorners ? Qt::MiterJoin : Qt::RoundJoin);
 }
 
 void QVGraphicsView::beginDrawing(const QPointF &scenePos)
 {
+    clearRedoDrawings();
     drawStartScenePos = scenePos;
+    lastPenScenePos = scenePos;
+    hasPenStrokeMoved = false;
     isDrawing = true;
 
     const QPen pen = makeDrawingPen();
@@ -615,16 +744,29 @@ void QVGraphicsView::updateDrawing(const QPointF &scenePos, bool constrain)
     if (!isDrawing || !activeDrawingItem)
         return;
 
-    const QPointF targetPos =
-            constrain && drawSettings.tool != DrawSettings::Tool::Pen
+    const QPointF targetPos = constrain && drawSettings.tool != DrawSettings::Tool::Pen
             ? constrainedDrawingTarget(drawStartScenePos, scenePos, drawSettings.tool)
             : scenePos;
 
     switch (drawSettings.tool) {
-    case DrawSettings::Tool::Pen:
-        activePenPath.lineTo(targetPos);
+    case DrawSettings::Tool::Pen: {
+        const QPointF delta = targetPos - lastPenScenePos;
+        if (std::hypot(delta.x(), delta.y()) < minPenPointDistance)
+            break;
+
+        if (!hasPenStrokeMoved) {
+            // Replace the initial click-dot stub with a smooth curve from the true start
+            activePenPath = QPainterPath(drawStartScenePos);
+            activePenPath.lineTo((drawStartScenePos + targetPos) * 0.5);
+            hasPenStrokeMoved = true;
+        } else {
+            const QPointF midPoint = (lastPenScenePos + targetPos) * 0.5;
+            activePenPath.quadTo(lastPenScenePos, midPoint);
+        }
+        lastPenScenePos = targetPos;
         static_cast<QGraphicsPathItem *>(activeDrawingItem)->setPath(activePenPath);
         break;
+    }
     case DrawSettings::Tool::Line:
         static_cast<QGraphicsLineItem *>(activeDrawingItem)
                 ->setLine(QLineF(drawStartScenePos, targetPos));
@@ -644,6 +786,11 @@ void QVGraphicsView::finishDrawing(const QPointF &scenePos, bool constrain)
 {
     updateDrawing(scenePos, constrain);
 
+    if (activeDrawingItem && drawSettings.tool == DrawSettings::Tool::Pen && hasPenStrokeMoved) {
+        activePenPath.lineTo(scenePos);
+        static_cast<QGraphicsPathItem *>(activeDrawingItem)->setPath(activePenPath);
+    }
+
     // Discard degenerate shapes (a plain click); pen clicks stay as dots
     const QPointF delta = scenePos - drawStartScenePos;
     const bool degenerate = qAbs(delta.x()) < degenerateDrawingThreshold
@@ -658,6 +805,7 @@ void QVGraphicsView::finishDrawing(const QPointF &scenePos, bool constrain)
 
     activeDrawingItem = nullptr;
     activePenPath = QPainterPath();
+    hasPenStrokeMoved = false;
     isDrawing = false;
 }
 
@@ -674,9 +822,12 @@ QPixmap QVGraphicsView::flattenDrawings() const
 
     // Render only the annotations on top of the already-copied base image
     const bool pixmapWasVisible = loadedPixmapItem->isVisible();
+    const bool cursorWasVisible = drawCursorItem && drawCursorItem->isVisible();
     loadedPixmapItem->hide();
     cropDimItem->hide();
     cropSelectionItem->hide();
+    if (drawCursorItem)
+        drawCursorItem->hide();
 
     {
         QPainter painter(&out);
@@ -686,6 +837,8 @@ QPixmap QVGraphicsView::flattenDrawings() const
     }
 
     loadedPixmapItem->setVisible(pixmapWasVisible);
+    if (drawCursorItem && cursorWasVisible)
+        drawCursorItem->show();
 
     return QPixmap::fromImage(out);
 }
@@ -695,7 +848,9 @@ void QVGraphicsView::clearDrawings()
     delete activeDrawingItem;
     activeDrawingItem = nullptr;
     activePenPath = QPainterPath();
+    hasPenStrokeMoved = false;
     isDrawing = false;
+    clearRedoDrawings();
     const bool hadItems = !drawingItems.isEmpty();
     qDeleteAll(drawingItems);
     drawingItems.clear();
@@ -711,6 +866,7 @@ void QVGraphicsView::resetEditState()
     clearEditBuffers();
     loadedPixmapItem->setScale(1.0);
     clearDrawings();
+    hideDrawCursor();
 
     cropDragging = false;
     cropDragHandle = CropHandle::None;
@@ -736,9 +892,9 @@ void QVGraphicsView::applyAdjustPreview()
         return;
     }
 
-    const QPixmap preview = QPixmap::fromImage(QVImageCore::applyAdjustments(
-            editPreviewImage, pendingBrightness, pendingContrast, pendingSaturation,
-            pendingWarmth));
+    const QPixmap preview = QPixmap::fromImage(
+            QVImageCore::applyAdjustments(editPreviewImage, pendingBrightness, pendingContrast,
+                                          pendingSaturation, pendingWarmth));
     const qreal scaleFactor = editBaseImage.width() >= editBaseImage.height()
             ? static_cast<qreal>(editBaseImage.width()) / qMax(1, preview.width())
             : static_cast<qreal>(editBaseImage.height()) / qMax(1, preview.height());
@@ -842,8 +998,7 @@ void QVGraphicsView::setCropAspectRatio(const QSizeF &aspect)
 
     // Fit the largest box of the requested ratio inside the current selection (or the full
     // bounds if the selection is tiny), centered on the current selection.
-    const QRectF base =
-            cropRect.width() >= minimumCropAspectBaseSize
+    const QRectF base = cropRect.width() >= minimumCropAspectBaseSize
                     && cropRect.height() >= minimumCropAspectBaseSize
             ? cropRect
             : bounds;
@@ -883,8 +1038,7 @@ qreal QVGraphicsView::effectiveCropAspectRatio(bool constrain) const
     if (cropAspectRatio.width() < 0.0 && cropAspectRatio.height() < 0.0) {
         const QSize imageSize = getLoadedPixmap().size();
         if (imageSize.width() > 0 && imageSize.height() > 0) {
-            return static_cast<qreal>(imageSize.width())
-                    / static_cast<qreal>(imageSize.height());
+            return static_cast<qreal>(imageSize.width()) / static_cast<qreal>(imageSize.height());
         }
         return 0.0;
     }
@@ -911,8 +1065,8 @@ void QVGraphicsView::dragCropTo(const QPointF &scenePos, bool constrain)
 
     const bool horizontalHandle =
             cropDragHandle.testFlag(CropHandle::Left) || cropDragHandle.testFlag(CropHandle::Right);
-    const bool verticalHandle = cropDragHandle.testFlag(CropHandle::Top)
-            || cropDragHandle.testFlag(CropHandle::Bottom);
+    const bool verticalHandle =
+            cropDragHandle.testFlag(CropHandle::Top) || cropDragHandle.testFlag(CropHandle::Bottom);
 
     QRectF rect = cropRectAtDragStart;
     if (cropDragHandle == CropHandles(CropHandle::Move)) {
@@ -948,8 +1102,7 @@ QRectF QVGraphicsView::dragCropFree(QRectF rect, const QRectF &bounds, qreal dx,
     if (cropDragHandle.testFlag(CropHandle::Top))
         rect.setTop(qBound(bounds.top(), rect.top() + dy, rect.bottom() - minimumCropSize));
     if (cropDragHandle.testFlag(CropHandle::Bottom))
-        rect.setBottom(
-                qBound(rect.top() + minimumCropSize, rect.bottom() + dy, bounds.bottom()));
+        rect.setBottom(qBound(rect.top() + minimumCropSize, rect.bottom() + dy, bounds.bottom()));
     return rect;
 }
 
@@ -1065,13 +1218,9 @@ void QVGraphicsView::updateCropOverlay()
     // Corners and edge midpoints
     const QPointF center = cropRect.center();
     const std::array<QPointF, 8> points = {
-        { cropRect.topLeft(),
-          QPointF(center.x(), cropRect.top()),
-          cropRect.topRight(),
-          QPointF(cropRect.right(), center.y()),
-          cropRect.bottomRight(),
-          QPointF(center.x(), cropRect.bottom()),
-          cropRect.bottomLeft(),
+        { cropRect.topLeft(), QPointF(center.x(), cropRect.top()), cropRect.topRight(),
+          QPointF(cropRect.right(), center.y()), cropRect.bottomRight(),
+          QPointF(center.x(), cropRect.bottom()), cropRect.bottomLeft(),
           QPointF(cropRect.left(), center.y()) }
     };
 

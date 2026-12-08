@@ -23,6 +23,7 @@
 #include <QStyleOptionSlider>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 namespace {
 
@@ -33,11 +34,14 @@ constexpr qreal iconDevicePixelRatio = 2.0;
 constexpr int adjustMinimum = -100;
 constexpr int adjustMaximum = 100;
 constexpr int adjustSingleStep = 1;
-constexpr int adjustPageStep = 3;
+constexpr int adjustPageStep = 5;
 
 constexpr int defaultDrawWidth = 4;
 constexpr int minimumDrawWidth = 1;
-constexpr int maximumDrawWidth = 50;
+constexpr int maximumDrawWidth = 100;
+constexpr int minimumAutoDrawWidth = 2;
+constexpr int maximumAutoDrawWidth = 16;
+constexpr qreal autoDrawWidthDivisor = 240.0;
 
 constexpr int checkerCellCount = 4;
 constexpr int readoutPadding = 6;
@@ -135,6 +139,8 @@ void setLabelBold(QLabel *label, bool bold)
 // UX-focused slider:
 // - Left-clicking anywhere on the slider jumps straight to that value and drags immediately.
 // - Double-clicking or middle-clicking resets the slider to its default value.
+// - Mouse wheel steps by 1 unit (or 5 with Shift) for fine precision.
+// - Bipolar sliders (with snapToDefault) paint a subtle center zero-tick mark.
 class AdjustSlider : public QSlider
 {
 public:
@@ -144,7 +150,57 @@ public:
     {
     }
 
+    void setDefaultValue(int value)
+    {
+        defaultValue = value;
+        update();
+    }
+
 protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        if (snapToDefault && orientation() == Qt::Horizontal && minimum() < defaultValue
+            && defaultValue < maximum()) {
+            QStyleOptionSlider option;
+            initStyleOption(&option);
+            const QRect groove = style()->subControlRect(QStyle::CC_Slider, &option,
+                                                         QStyle::SC_SliderGroove, this);
+            const QRect handle = style()->subControlRect(QStyle::CC_Slider, &option,
+                                                         QStyle::SC_SliderHandle, this);
+            if (groove.isValid()) {
+                const int handleWidth = handle.isValid() ? handle.width() : 0;
+                const int span = qMax(1, groove.width() - handleWidth);
+                const int centerPos = QStyle::sliderPositionFromValue(
+                        minimum(), maximum(), defaultValue, span, option.upsideDown);
+                const int tickX = groove.x() + handleWidth / 2 + centerPos;
+                const int tickHalfHeight = qMax(4, groove.height() / 2 + 2);
+                const int centerY = groove.center().y();
+
+                QPainter painter(this);
+                QColor tickColor = palette().color(QPalette::WindowText);
+                tickColor.setAlpha(65);
+                painter.setPen(tickColor);
+                painter.drawLine(tickX, centerY - tickHalfHeight, tickX, centerY + tickHalfHeight);
+            }
+        }
+
+        QSlider::paintEvent(event);
+    }
+
+    void wheelEvent(QWheelEvent *event) override
+    {
+        const QPoint angleDelta = event->angleDelta();
+        const int delta = angleDelta.y() != 0 ? angleDelta.y() : angleDelta.x();
+        if (delta == 0) {
+            event->ignore();
+            return;
+        }
+
+        const int step = event->modifiers().testFlag(Qt::ShiftModifier) ? pageStep() : singleStep();
+        setValue(qBound(minimum(), value() + (delta > 0 ? step : -step), maximum()));
+        event->accept();
+    }
+
     void mousePressEvent(QMouseEvent *event) override
     {
         if (event->button() == Qt::MiddleButton) {
@@ -485,7 +541,8 @@ void QVEditPanel::createDrawPage()
     };
 
     const std::array<ToolPreset, 4> tools = {
-        { { tr("Pen"), QVGraphicsView::DrawSettings::Tool::Pen, ToolIcon::Pen, QString() },
+        { { tr("Pen"), QVGraphicsView::DrawSettings::Tool::Pen, ToolIcon::Pen,
+            tr("Pen (freehand)") },
           { tr("Line"), QVGraphicsView::DrawSettings::Tool::Line, ToolIcon::Line,
             tr("Line (hold Shift to snap angle)") },
           { tr("Rectangle"), QVGraphicsView::DrawSettings::Tool::Rectangle, ToolIcon::Rectangle,
@@ -498,19 +555,20 @@ void QVEditPanel::createDrawPage()
 
     auto *drawLayout = new QHBoxLayout(drawPage);
     drawLayout->setContentsMargins(0, 0, 0, 0);
-    drawLayout->setSpacing(4);
+    drawLayout->setSpacing(2);
 
     auto *toolGroup = new QButtonGroup(drawPage);
     for (const ToolPreset &preset : tools) {
         auto *button = new QToolButton(drawPage);
         button->setText(preset.label);
-        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        button->setAccessibleName(preset.label);
+        button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        button->setIconSize(QSize(toolIconSize, toolIconSize));
         button->setAutoRaise(true);
         button->setCheckable(true);
         button->setFocusPolicy(Qt::NoFocus);
         button->setChecked(preset.tool == currentDrawSettings.tool);
-        if (!preset.tooltip.isEmpty())
-            button->setToolTip(preset.tooltip);
+        button->setToolTip(preset.tooltip);
 
         toolGroup->addButton(button);
         toolButtons.append(button);
@@ -526,25 +584,37 @@ void QVEditPanel::createDrawPage()
 
     drawLayout->addWidget(makeVerticalSeparator(drawPage));
 
-    presetColors = {
-        QColor(QStringLiteral("#EF4444")), // Red
-        QColor(QStringLiteral("#F59E0B")), // Amber
-        QColor(QStringLiteral("#10B981")), // Green
-        QColor(QStringLiteral("#3B82F6")), // Blue
-        QColor(QStringLiteral("#FFFFFF")), // White
-        QColor(QStringLiteral("#111111")), // Black
+    struct ColorPreset
+    {
+        QColor color;
+        QString name;
     };
+
+    const std::array<ColorPreset, 6> colorPresets = { {
+            { QColor(QStringLiteral("#EF4444")), tr("Red") },
+            { QColor(QStringLiteral("#F59E0B")), tr("Amber") },
+            { QColor(QStringLiteral("#10B981")), tr("Green") },
+            { QColor(QStringLiteral("#3B82F6")), tr("Blue") },
+            { QColor(QStringLiteral("#FFFFFF")), tr("White") },
+            { QColor(QStringLiteral("#111111")), tr("Black") },
+    } };
+    presetColors.clear();
+    for (const ColorPreset &preset : colorPresets)
+        presetColors.append(preset.color);
     currentDrawSettings.color = presetColors.first();
 
     auto *colorGroup = new QButtonGroup(drawPage);
-    for (int i = 0; i < presetColors.size(); ++i) {
-        const QColor swatchColor = presetColors.at(i);
+    for (int i = 0; i < static_cast<int>(colorPresets.size()); ++i) {
+        const QColor swatchColor = colorPresets.at(i).color;
+        const QString swatchName = colorPresets.at(i).name;
 
         auto *swatch = new QToolButton(drawPage);
         swatch->setAutoRaise(true);
         swatch->setCheckable(true);
         swatch->setFocusPolicy(Qt::NoFocus);
-        swatch->setToolTip(swatchColor.name());
+        swatch->setIconSize(QSize(swatchIconSize, swatchIconSize));
+        swatch->setAccessibleName(swatchName);
+        swatch->setToolTip(swatchName);
         swatch->setChecked(i == 0);
 
         colorGroup->addButton(swatch);
@@ -560,11 +630,13 @@ void QVEditPanel::createDrawPage()
 
     customColorButton = new QToolButton(drawPage);
     customColorButton->setText(tr("More…"));
-    customColorButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    customColorButton->setAccessibleName(tr("Custom color"));
+    customColorButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    customColorButton->setIconSize(QSize(swatchIconSize, swatchIconSize));
     customColorButton->setAutoRaise(true);
     customColorButton->setCheckable(true);
     customColorButton->setFocusPolicy(Qt::NoFocus);
-    customColorButton->setToolTip(tr("Pick a custom color"));
+    customColorButton->setToolTip(tr("Pick a custom color…"));
     colorGroup->addButton(customColorButton);
     drawLayout->addWidget(customColorButton);
 
@@ -586,13 +658,16 @@ void QVEditPanel::createDrawPage()
     auto *widthLabel = new QLabel(tr("Size"), drawPage);
     widthLabel->setFocusPolicy(Qt::NoFocus);
 
-    widthSlider = new AdjustSlider(defaultDrawWidth, false, Qt::Horizontal, drawPage);
+    widthSlider = new AdjustSlider(defaultStrokeWidth, false, Qt::Horizontal, drawPage);
     widthSlider->setRange(minimumDrawWidth, maximumDrawWidth);
+    widthSlider->setSingleStep(1);
+    widthSlider->setPageStep(adjustPageStep);
     widthSlider->setValue(currentDrawSettings.width);
-    widthSlider->setMinimumWidth(60);
-    widthSlider->setMaximumWidth(110);
-    widthSlider->setToolTip(tr("Stroke width (double-click to reset to %1 px)")
-                                    .arg(defaultDrawWidth));
+    widthSlider->setMinimumWidth(44);
+    widthSlider->setMaximumWidth(96);
+    widthSlider->setToolTip(
+            tr("Stroke width ([ / ] keys or scroll to adjust, double-click to reset to %1 px)")
+                    .arg(defaultStrokeWidth));
     widthSlider->setFocusPolicy(Qt::NoFocus);
 
     widthSpin = new QSpinBox(drawPage);
@@ -604,12 +679,14 @@ void QVEditPanel::createDrawPage()
     connect(widthSlider, &QSlider::valueChanged, this, [this](int value) {
         const QSignalBlocker blocker(widthSpin);
         widthSpin->setValue(value);
+        userCustomizedDrawWidth = true;
         currentDrawSettings.width = value;
         emit drawSettingsChanged(currentDrawSettings);
     });
     connect(widthSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int value) {
         const QSignalBlocker blocker(widthSlider);
         widthSlider->setValue(value);
+        userCustomizedDrawWidth = true;
         currentDrawSettings.width = value;
         emit drawSettingsChanged(currentDrawSettings);
     });
@@ -619,9 +696,14 @@ void QVEditPanel::createDrawPage()
     drawLayout->addWidget(widthSpin);
     drawLayout->addStretch();
 
+    const QString undoShortcut =
+            QKeySequence(QKeySequence::Undo).toString(QKeySequence::NativeText);
+    const QString redoShortcut =
+            QKeySequence(QKeySequence::Redo).toString(QKeySequence::NativeText);
     undoButton = new QPushButton(tr("Undo"), drawPage);
     undoButton->setFocusPolicy(Qt::NoFocus);
-    undoButton->setToolTip(tr("Remove last annotation (Ctrl+Z)"));
+    undoButton->setToolTip(
+            tr("Undo last annotation (%1) · Redo (%2)").arg(undoShortcut, redoShortcut));
     undoButton->setEnabled(false);
     connect(undoButton, &QPushButton::clicked, this, &QVEditPanel::undoDrawingRequested);
 
@@ -697,6 +779,31 @@ void QVEditPanel::setMode(QVGraphicsView::EditMode mode)
     updateGeometry();
 }
 
+void QVEditPanel::setImageSize(const QSize &imageSize)
+{
+    defaultStrokeWidth = imageSize.isEmpty()
+            ? defaultDrawWidth
+            : qBound(minimumAutoDrawWidth,
+                     qRound(qMin(imageSize.width(), imageSize.height()) / autoDrawWidthDivisor),
+                     maximumAutoDrawWidth);
+
+    if (widthSlider) {
+        static_cast<AdjustSlider *>(widthSlider)->setDefaultValue(defaultStrokeWidth);
+        widthSlider->setToolTip(
+                tr("Stroke width ([ / ] keys or scroll to adjust, double-click to reset to %1 px)")
+                        .arg(defaultStrokeWidth));
+    }
+
+    if (!userCustomizedDrawWidth && widthSlider && widthSpin) {
+        const QSignalBlocker sliderBlocker(widthSlider);
+        const QSignalBlocker spinBlocker(widthSpin);
+        widthSlider->setValue(defaultStrokeWidth);
+        widthSpin->setValue(defaultStrokeWidth);
+        currentDrawSettings.width = defaultStrokeWidth;
+        emit drawSettingsChanged(currentDrawSettings);
+    }
+}
+
 void QVEditPanel::setCropDimensions(const QRect &rect, const QSize &imageSize)
 {
     if (!cropSizeLabel || !cropResetButton)
@@ -723,6 +830,14 @@ void QVEditPanel::setDrawHistoryCount(int count)
     const bool hasItems = count > 0;
     undoButton->setEnabled(hasItems);
     clearButton->setEnabled(hasItems);
+}
+
+void QVEditPanel::stepDrawWidth(int delta)
+{
+    if (!widthSpin || delta == 0)
+        return;
+
+    widthSpin->setValue(qBound(minimumDrawWidth, widthSpin->value() + delta, maximumDrawWidth));
 }
 
 int QVEditPanel::brightness() const

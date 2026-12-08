@@ -101,9 +101,10 @@ public:
     void setCropAspectRatio(const QSizeF &aspect);
     void resetCropRect();
 
-    void setDrawSettings(const DrawSettings &settings) { drawSettings = settings; }
+    void setDrawSettings(const DrawSettings &settings);
     const DrawSettings &getDrawSettings() const { return drawSettings; }
     void undoLastDrawing();
+    void redoLastDrawing();
     void clearDrawings();
 
     bool saveCopy(const QString &filePath, QString *errorString = nullptr) const
@@ -142,6 +143,8 @@ signals:
 
     void drawingCountChanged(int count);
 
+    void drawWidthStepRequested(int delta);
+
 protected:
     void wheelEvent(QWheelEvent *event) override;
 
@@ -160,6 +163,7 @@ protected:
 #else
     void enterEvent(QEnterEvent *event) override;
 #endif
+    void leaveEvent(QEvent *event) override;
 
     void mousePressEvent(QMouseEvent *event) override;
 
@@ -282,14 +286,22 @@ private:
     // Draw state (annotations live in scene coordinates == image pixels while editing)
     DrawSettings drawSettings;
     QList<QGraphicsItem *> drawingItems;
+    QList<QGraphicsItem *> redoDrawingItems;
     QGraphicsItem *activeDrawingItem = nullptr;
+    QGraphicsEllipseItem *drawCursorItem = nullptr;
+    QGraphicsEllipseItem *drawCursorOutlineItem = nullptr;
     QPainterPath activePenPath;
     QPointF drawStartScenePos;
+    QPointF lastPenScenePos;
+    bool hasPenStrokeMoved = false;
     bool isDrawing = false;
 
     void beginDrawing(const QPointF &scenePos);
     void updateDrawing(const QPointF &scenePos, bool constrain = false);
     void finishDrawing(const QPointF &scenePos, bool constrain = false);
+    void clearRedoDrawings();
+    void updateDrawCursor(const QPointF &scenePos);
+    void hideDrawCursor();
     QPen makeDrawingPen() const;
     QPixmap flattenDrawings() const;
 };
