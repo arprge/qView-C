@@ -4,7 +4,7 @@
 #define MyAppExeName "qView.exe"
 
 ; Update these when building
-#define MyAppVersion "7.1"
+#define MyAppVersion "7.2"
 #define MyAppYear "2025"
 
 [Setup]

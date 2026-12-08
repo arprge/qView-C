@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:		qview-c
-Version:	7.1
+Version:	7.2
 Release:	1%{?dist}
 Summary:	Practical and minimal image viewer
 
