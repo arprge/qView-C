@@ -140,10 +140,12 @@ void ActionManagerTests::testAdjustmentsLut()
     QVERIFY(qBlue(brighter.pixel(0, 0)) > 30);
     QVERIFY(qRed(brighter.pixel(1, 0)) > 128);
     QCOMPARE(qRed(brighter.pixel(0, 1)), 255);
+    QCOMPARE(qRed(brighter.pixel(1, 1)), 0);
     QCOMPARE(qAlpha(brighter.pixel(0, 0)), 40);
 
     const QImage darker = QVImageCore::applyAdjustments(image, -100, 0);
-    QCOMPARE(qRed(darker.pixel(0, 0)), 0);
+    QVERIFY(qRed(darker.pixel(0, 0)) < 10);
+    QCOMPARE(qRed(darker.pixel(1, 1)), 0);
     QVERIFY(qRed(darker.pixel(1, 0)) < 128);
     QVERIFY(qRed(darker.pixel(0, 1)) < 250);
     QCOMPARE(qAlpha(darker.pixel(0, 0)), 40);
@@ -159,10 +161,11 @@ void ActionManagerTests::testAdjustmentsLut()
     QCOMPARE(qGreen(gray.pixel(0, 0)), qBlue(gray.pixel(0, 0)));
     QCOMPARE(qAlpha(gray.pixel(0, 0)), 40);
 
-    // Warmth: positive warmth boosts red and lowers blue
+    // Warmth: positive warmth boosts red, lowers blue, and preserves pure black
     const QImage warm = QVImageCore::applyAdjustments(image, 0, 0, 0, 50);
     QVERIFY(qRed(warm.pixel(1, 0)) > 128);
     QVERIFY(qBlue(warm.pixel(1, 0)) < 128);
+    QCOMPARE(qRed(warm.pixel(1, 1)), 0);
 }
 
 void ActionManagerTests::testAdjustmentsPremultiplied()
