@@ -7,7 +7,7 @@
 	<key>CFBundleName</key>
 	<string>@PROJECT_NAME@</string>
 	<key>CFBundleGetInfoString</key>
-	<string>@PROJECT_VERSION@</string>
+	<string>@QV_APP_VERSION@</string>
 	<key>CFBundleIconFile</key>
 	<string>@MACOSX_ICON_FILENAME@</string>
 	<key>CFBundleIdentifier</key>
@@ -19,7 +19,7 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>CFBundleShortVersionString</key>
-	<string>@PROJECT_VERSION@</string>
+	<string>@QV_APP_VERSION@</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>

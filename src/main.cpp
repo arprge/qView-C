@@ -12,7 +12,7 @@ int main(int argc, char *argv[])
 #endif
     QCoreApplication::setOrganizationName("qView");
     QCoreApplication::setApplicationName("qView");
-    QCoreApplication::setApplicationVersion(QString::number(VERSION));
+    QCoreApplication::setApplicationVersion(QStringLiteral(QV_VERSION_STRING));
     QVApplication app(argc, argv);
 
     QCommandLineParser parser;

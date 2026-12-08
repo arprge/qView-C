@@ -179,7 +179,9 @@ jobs:
       - name: Read version from CMakeLists.txt
         id: ver
         run: |
-          VERSION=$(sed -n 's/^project(qView VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)
+          UPSTREAM_VERSION=$(sed -n 's/^project(qView VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)
+          FORK_VERSION=$(sed -n 's/^set(QV_FORK_VERSION \([^ )]*\).*/\1/p' CMakeLists.txt)
+          VERSION="${UPSTREAM_VERSION}-v${FORK_VERSION}"
           echo "version=$VERSION" >> $GITHUB_OUTPUT
 
       - name: Download all artifacts

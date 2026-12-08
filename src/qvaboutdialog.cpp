@@ -39,7 +39,7 @@ QVAboutDialog::QVAboutDialog(double givenLatestVersionNum, QWidget *parent)
     // set subtitle font & text
     QFont font2 = QFont("Lato", 18 + modifier);
     font2.setStyleName("Regular");
-    QString subtitleText = tr("version %1").arg(QString::number(VERSION, 'f', 1));
+    QString subtitleText = tr("version %1").arg(QStringLiteral(QV_VERSION_STRING));
     // If this is a nightly build, display the build number
 #ifdef NIGHTLY
     subtitleText = tr("Nightly %1").arg(QT_STRINGIFY(NIGHTLY));

@@ -1,8 +1,8 @@
 %global debug_package %{nil}
 
 Name:		qview-c
-Version:	7.2
-Release:	1%{?dist}
+Version:	7.1
+Release:	3%{?dist}
 Summary:	Practical and minimal image viewer
 
 License:	GPL-3.0-or-later

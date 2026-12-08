@@ -1,6 +1,6 @@
 pkgname=qview-c
-pkgver=7.2
-pkgrel=1
+pkgver=7.1
+pkgrel=3
 pkgdesc="Practical and minimal image viewer with basic image editing"
 arch=('x86_64')
 url="https://github.com/arprge/qView-C"

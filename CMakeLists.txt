@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(qView VERSION 7.2 LANGUAGES CXX)
+project(qView VERSION 7.1 LANGUAGES CXX)
+set(QV_FORK_VERSION 3)
+set(QV_APP_VERSION "${PROJECT_VERSION}-v${QV_FORK_VERSION}")
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -222,6 +224,7 @@ endif()
 # Compile definitions
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     "VERSION=${PROJECT_VERSION}"
+    "QV_VERSION_STRING=\"${QV_APP_VERSION}\""
     QT_DEPRECATED_WARNINGS
     QT_NO_FOREACH
 )
