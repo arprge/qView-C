@@ -10,8 +10,11 @@
 
 #include <array>
 
+class QAction;
 class QGridLayout;
+class QHBoxLayout;
 class QLabel;
+class QMenu;
 class QPushButton;
 class QSlider;
 class QSpinBox;
@@ -31,6 +34,8 @@ public:
     void setDrawHistoryCount(int count);
     void stepDrawWidth(int delta);
 
+    bool hasChanges() const { return changesPending; }
+
     int brightness() const;
     int contrast() const;
     int saturation() const;
@@ -46,6 +51,8 @@ signals:
     void drawSettingsChanged(const QVGraphicsView::DrawSettings &settings);
     void undoDrawingRequested();
     void clearDrawingsRequested();
+    void commitRequested(QVGraphicsView::CommitAction action);
+    void cancelRequested();
 
 protected:
     void changeEvent(QEvent *event) override;
@@ -58,23 +65,27 @@ private:
     };
 
     enum class ToolIcon { Pen, Line, Rectangle, Ellipse };
+    enum class ActionIcon { SaveCopy, Replace };
 
     void createCropPage();
     void createAdjustPage();
     void createDrawPage();
-    void createAdjustControl(QGridLayout *grid, int row, int columnGroup,
-                             const QString &labelText, AdjustControl &control);
+    void createCommitActions(QHBoxLayout *parentLayout);
+    void createAdjustControl(QGridLayout *grid, int row, int columnGroup, const QString &labelText,
+                             AdjustControl &control);
 
     std::array<AdjustControl *, 4> adjustControls();
     void resetAdjustSliders();
     void emitAdjustChanged();
-    void updateCropHintStyle();
+    void setHasChanges(bool modified);
+    void updateCommitIcons();
     void updateAdjustLabels();
     void updateAdjustReadoutWidths();
     void updateThemeIcons();
     void updateColorButtons();
 
     static QIcon createToolIcon(ToolIcon type, const QColor &color);
+    static QIcon createActionIcon(ActionIcon type, const QColor &color);
 
     QStackedWidget *stack = nullptr;
 
@@ -84,7 +95,6 @@ private:
 
     QList<QToolButton *> aspectButtons;
     QLabel *cropSizeLabel = nullptr;
-    QLabel *cropHint = nullptr;
     QPushButton *cropResetButton = nullptr;
 
     AdjustControl brightnessControl;
@@ -106,6 +116,13 @@ private:
     bool userCustomizedDrawWidth = false;
     QPushButton *undoButton = nullptr;
     QPushButton *clearButton = nullptr;
+
+    bool changesPending = false;
+    QToolButton *cancelButton = nullptr;
+    QToolButton *saveButton = nullptr;
+    QMenu *saveMenu = nullptr;
+    QAction *saveCopyAction = nullptr;
+    QAction *replaceOriginalAction = nullptr;
 };
 
 #endif // QVEDITPANEL_H

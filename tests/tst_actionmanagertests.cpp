@@ -10,6 +10,7 @@
 #include <QApplication>
 #include <QEvent>
 #include <QImage>
+#include <QMenu>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QSlider>
@@ -36,6 +37,7 @@ private slots:
     void testEditPanelCropBehavior();
     void testEditPanelAdjustBehavior();
     void testEditPanelDrawBehavior();
+    void testEditPanelCommitWorkflow();
     void testEditSessionAndWindowActionScope();
 
 private:
@@ -401,6 +403,100 @@ void ActionManagerTests::testEditPanelDrawBehavior()
              qPrintable(QString("Draw panel too wide: %1").arg(panel.minimumSizeHint().width())));
     QVERIFY2(panel.minimumSizeHint().height() < 80,
              qPrintable(QString("Draw panel too tall: %1").arg(panel.minimumSizeHint().height())));
+}
+
+void ActionManagerTests::testEditPanelCommitWorkflow()
+{
+    QVEditPanel panel;
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+
+    QToolButton *cancelButton = findVisibleToolButton(panel, QStringLiteral("Cancel"));
+    QToolButton *saveButton = findVisibleToolButton(panel, QStringLiteral("Save Copy…"));
+    QVERIFY(cancelButton && saveButton);
+    QVERIFY(cancelButton->autoRaise());
+    QCOMPARE(saveButton->popupMode(), QToolButton::MenuButtonPopup);
+
+    // Commit buttons must rely on native QStyle/QPalette rather than QSS overrides
+    QVERIFY(cancelButton->styleSheet().isEmpty());
+    QVERIFY(saveButton->styleSheet().isEmpty());
+
+    QMenu *saveMenu = saveButton->menu();
+    QVERIFY(saveMenu);
+    QCOMPARE(saveMenu->actions().size(), 2);
+    QAction *saveCopyAction = saveMenu->actions().at(0);
+    QAction *replaceOriginalAction = saveMenu->actions().at(1);
+    QVERIFY(saveCopyAction->text().contains(QStringLiteral("Save Copy")));
+    QVERIFY(replaceOriginalAction->text().contains(QStringLiteral("Replace Original")));
+
+    const QString saveShortcut = QKeySequence(Qt::Key_Return).toString(QKeySequence::NativeText);
+    const QString replaceShortcut =
+            QKeySequence(Qt::CTRL | Qt::Key_Return).toString(QKeySequence::NativeText);
+
+    // Crop mode: Save starts disabled until crop rect is modified
+    panel.setMode(QVGraphicsView::EditMode::Crop);
+    QVERIFY(cancelButton->isVisible() && cancelButton->isEnabled());
+    QVERIFY(saveButton->isVisible() && !saveButton->isEnabled());
+    QVERIFY(!panel.hasChanges());
+    const QString disabledTooltip = saveButton->toolTip();
+    QVERIFY(disabledTooltip.contains(saveShortcut));
+    QVERIFY(disabledTooltip.contains(replaceShortcut));
+
+    panel.setCropDimensions(QRect(0, 0, 800, 600), QSize(800, 600));
+    QVERIFY(!saveButton->isEnabled());
+
+    panel.setCropDimensions(QRect(50, 50, 400, 300), QSize(800, 600));
+    QVERIFY(saveButton->isEnabled());
+    QVERIFY(panel.hasChanges());
+    const QString enabledTooltip = saveButton->toolTip();
+    QVERIFY(enabledTooltip != disabledTooltip);
+    QVERIFY(enabledTooltip.contains(saveShortcut));
+    QVERIFY(enabledTooltip.contains(replaceShortcut));
+
+    // Primary Save Copy… click emits SaveCopy
+    QSignalSpy commitSpy(&panel, &QVEditPanel::commitRequested);
+    saveButton->click();
+    QCOMPARE(commitSpy.count(), 1);
+    QCOMPARE(commitSpy.at(0).at(0).value<QVGraphicsView::CommitAction>(),
+             QVGraphicsView::CommitAction::SaveCopy);
+
+    // Menu actions emit SaveCopy and ReplaceOriginal respectively
+    saveCopyAction->trigger();
+    QCOMPARE(commitSpy.count(), 2);
+    QCOMPARE(commitSpy.at(1).at(0).value<QVGraphicsView::CommitAction>(),
+             QVGraphicsView::CommitAction::SaveCopy);
+
+    replaceOriginalAction->trigger();
+    QCOMPARE(commitSpy.count(), 3);
+    QCOMPARE(commitSpy.at(2).at(0).value<QVGraphicsView::CommitAction>(),
+             QVGraphicsView::CommitAction::ReplaceOriginal);
+
+    // Cancel click emits cancelRequested
+    QSignalSpy cancelSpy(&panel, &QVEditPanel::cancelRequested);
+    cancelButton->click();
+    QCOMPARE(cancelSpy.count(), 1);
+
+    // Adjust mode: Save tracks slider dirty state
+    panel.setMode(QVGraphicsView::EditMode::Adjust);
+    QVERIFY(cancelButton->isVisible() && cancelButton->isEnabled());
+    QVERIFY(saveButton->isVisible() && !saveButton->isEnabled());
+
+    QSlider *contrastSlider = findSliderByToolTip(panel, QStringLiteral("Contrast"));
+    QVERIFY(contrastSlider);
+    contrastSlider->setValue(25);
+    QVERIFY(saveButton->isEnabled());
+    contrastSlider->setValue(0);
+    QVERIFY(!saveButton->isEnabled());
+
+    // Draw mode: Save tracks drawing history count
+    panel.setMode(QVGraphicsView::EditMode::Draw);
+    QVERIFY(cancelButton->isVisible() && cancelButton->isEnabled());
+    QVERIFY(saveButton->isVisible() && !saveButton->isEnabled());
+
+    panel.setDrawHistoryCount(1);
+    QVERIFY(saveButton->isEnabled());
+    panel.setDrawHistoryCount(0);
+    QVERIFY(!saveButton->isEnabled());
 }
 
 void ActionManagerTests::testEditSessionAndWindowActionScope()

@@ -76,6 +76,8 @@ void MainWindow::ensureEditPanel()
             &QVGraphicsView::setAdjustPreview);
     connect(editPanel, &QVEditPanel::compareOriginalChanged, graphicsView,
             &QVGraphicsView::setAdjustCompareOriginal);
+    connect(editPanel, &QVEditPanel::commitRequested, this, &MainWindow::onCommitRequested);
+    connect(editPanel, &QVEditPanel::cancelRequested, graphicsView, &QVGraphicsView::cancelEdit);
     connect(graphicsView, &QVGraphicsView::drawWidthStepRequested, editPanel,
             &QVEditPanel::stepDrawWidth);
 }

@@ -2,6 +2,7 @@
 
 #include <array>
 
+#include <QAction>
 #include <QButtonGroup>
 #include <QColorDialog>
 #include <QConicalGradient>
@@ -10,17 +11,23 @@
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QKeySequence>
 #include <QLabel>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QProxyStyle>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStyle>
+#include <QStyleOptionButton>
 #include <QStyleOptionSlider>
+#include <QStyleOptionToolButton>
+#include <QStylePainter>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -28,6 +35,7 @@
 namespace {
 
 constexpr int toolIconSize = 16;
+constexpr int actionIconSize = 14;
 constexpr int swatchIconSize = 14;
 constexpr qreal iconDevicePixelRatio = 2.0;
 
@@ -45,7 +53,34 @@ constexpr qreal autoDrawWidthDivisor = 240.0;
 
 constexpr int checkerCellCount = 4;
 constexpr int readoutPadding = 6;
-constexpr qreal hintFontScale = 0.88;
+
+QString effectiveStyleName(const QStyle *style)
+{
+    while (const auto *proxy = qobject_cast<const QProxyStyle *>(style)) {
+        const QStyle *base = proxy->baseStyle();
+        if (!base || base == style)
+            break;
+        style = base;
+    }
+    return style ? style->objectName().toLower() : QString();
+}
+
+bool styleUsesFilledDefaultButton(const QStyle *style)
+{
+    const QString name = effectiveStyleName(style);
+    return name == QStringLiteral("macos") || name == QStringLiteral("windows11");
+}
+
+int nativePushButtonHeight(const QWidget *widget, const QString &sampleText)
+{
+    QStyleOptionButton option;
+    option.initFrom(widget);
+    option.text = sampleText;
+    const QSize textSize = widget->fontMetrics().size(Qt::TextShowMnemonic, sampleText);
+    return widget->style()
+            ->sizeFromContents(QStyle::CT_PushButton, &option, textSize, widget)
+            .height();
+}
 
 QPixmap createIconPixmap(int logicalSize)
 {
@@ -101,10 +136,9 @@ QIcon makeColorWheelIcon(const QColor &borderColor)
     const QRectF ringRect(1.0, 1.0, swatchIconSize - 2.0, swatchIconSize - 2.0);
     QConicalGradient gradient(ringRect.center(), 90.0);
 
-    const std::array<QColor, 6> wheelColors = {
-        { QColor(239, 68, 68), QColor(245, 158, 11), QColor(234, 179, 8),
-          QColor(16, 185, 129), QColor(59, 130, 246), QColor(168, 85, 247) }
-    };
+    const std::array<QColor, 6> wheelColors = { { QColor(239, 68, 68), QColor(245, 158, 11),
+                                                  QColor(234, 179, 8), QColor(16, 185, 129),
+                                                  QColor(59, 130, 246), QColor(168, 85, 247) } };
     for (int i = 0; i < static_cast<int>(wheelColors.size()); ++i) {
         const qreal position = static_cast<qreal>(i) / static_cast<qreal>(wheelColors.size());
         gradient.setColorAt(position, wheelColors.at(i));
@@ -268,10 +302,10 @@ private:
         QStyleOptionSlider option;
         initStyleOption(&option);
 
-        const QRect groove = style()->subControlRect(QStyle::CC_Slider, &option,
-                                                     QStyle::SC_SliderGroove, this);
-        const QRect handle = style()->subControlRect(QStyle::CC_Slider, &option,
-                                                     QStyle::SC_SliderHandle, this);
+        const QRect groove =
+                style()->subControlRect(QStyle::CC_Slider, &option, QStyle::SC_SliderGroove, this);
+        const QRect handle =
+                style()->subControlRect(QStyle::CC_Slider, &option, QStyle::SC_SliderHandle, this);
 
         const int handleWidth = handle.isValid() ? handle.width() : 0;
         const int grooveLeft = groove.isValid() ? groove.x() : 0;
@@ -280,8 +314,9 @@ private:
         const int positionInGroove = position.x() - grooveLeft - handleWidth / 2;
 
         const int val = QStyle::sliderValueFromPosition(minimum(), maximum(), positionInGroove,
-                                                         qMax(1, span), option.upsideDown);
-        // Snap to default value (0) if within 1 unit to avoid skipping 0 due to pixel discretization
+                                                        qMax(1, span), option.upsideDown);
+        // Snap to default value (0) if within 1 unit to avoid skipping 0 due to pixel
+        // discretization
         if (snapToDefault && qAbs(val - defaultValue) <= 1)
             return defaultValue;
         return val;
@@ -290,6 +325,163 @@ private:
     int defaultValue = 0;
     bool snapToDefault = false;
     bool trackDragging = false;
+};
+
+// Native flat toolbar button matching QPushButton row height across Qt styles and UiScale.
+class NativeFlatActionButton : public QToolButton
+{
+public:
+    explicit NativeFlatActionButton(QWidget *parent = nullptr) : QToolButton(parent)
+    {
+        setAutoRaise(true);
+        setToolButtonStyle(Qt::ToolButtonTextOnly);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+    QSize sizeHint() const override
+    {
+        QSize size = QToolButton::sizeHint();
+        const int margin = qMax(6, style()->pixelMetric(QStyle::PM_ButtonMargin, nullptr, this));
+        const int textWidth = fontMetrics().horizontalAdvance(text());
+        size.setWidth(qMax(textWidth + margin * 2, qMin(size.width(), textWidth + margin * 2 + 4)));
+        size.setHeight(qMax(size.height(), nativePushButtonHeight(this, text())));
+        return size;
+    }
+
+    QSize minimumSizeHint() const override { return sizeHint(); }
+};
+
+// Native split button for Save Copy… (primary click) + Replace Original (dropdown):
+// delegates outer chrome, text rendering, and arrow indicator directly to the active QStyle
+// so it looks indistinguishable from native buttons across Fusion, Windows, macOS, and Linux.
+class SplitSaveButton : public QToolButton
+{
+public:
+    explicit SplitSaveButton(QWidget *parent = nullptr) : QToolButton(parent)
+    {
+        setPopupMode(QToolButton::MenuButtonPopup);
+        setToolButtonStyle(Qt::ToolButtonTextOnly);
+        setAutoRaise(false);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+    QSize sizeHint() const override
+    {
+        QStyleOptionButton btnOpt;
+        btnOpt.initFrom(this);
+        btnOpt.text = text();
+        const QSize textSize = fontMetrics().size(Qt::TextShowMnemonic, text());
+        const QSize pushSize =
+                style()->sizeFromContents(QStyle::CT_PushButton, &btnOpt, textSize, this);
+
+        QStyleOptionToolButton toolOpt;
+        initStyleOption(&toolOpt);
+        const int buttonMargin =
+                qMax(6, style()->pixelMetric(QStyle::PM_ButtonMargin, &btnOpt, this));
+        const int menuWidth =
+                qMax(style()->pixelMetric(QStyle::PM_MenuButtonIndicator, &toolOpt, this),
+                     qMax(14, fontMetrics().height()));
+        const int labelWidth = qMax(pushSize.width(), textSize.width() + buttonMargin * 2 + 4);
+
+        return QSize(labelWidth + menuWidth,
+                     qMax(pushSize.height(), QToolButton::sizeHint().height()));
+    }
+
+    QSize minimumSizeHint() const override { return sizeHint(); }
+
+protected:
+    void paintEvent(QPaintEvent * /*event*/) override
+    {
+        QStylePainter painter(this);
+        QStyleOptionToolButton toolOpt;
+        initStyleOption(&toolOpt);
+
+        QStyleOptionButton btnOpt;
+        btnOpt.initFrom(this);
+        btnOpt.rect = rect();
+        btnOpt.state = toolOpt.state;
+        btnOpt.features =
+                isEnabled() ? QStyleOptionButton::DefaultButton : QStyleOptionButton::None;
+
+        // If only the dropdown menu segment is pressed/open, keep the main button bevel raised
+        if ((toolOpt.state & QStyle::State_Sunken)
+            && toolOpt.activeSubControls == QStyle::SC_ToolButtonMenu) {
+            btnOpt.state &= ~QStyle::State_Sunken;
+            btnOpt.state |= QStyle::State_Raised;
+        }
+
+        painter.drawControl(QStyle::CE_PushButtonBevel, btnOpt);
+
+        const QRect contentsRect =
+                style()->subElementRect(QStyle::SE_PushButtonContents, &btnOpt, this);
+        const QRect rawMenuRect = style()->subControlRect(QStyle::CC_ToolButton, &toolOpt,
+                                                          QStyle::SC_ToolButtonMenu, this);
+        const bool rtl = (layoutDirection() == Qt::RightToLeft);
+
+        int dividerX = 0;
+        QRect menuRect;
+        QRect labelRect;
+        if (!rtl) {
+            dividerX = rawMenuRect.isValid()
+                    ? rawMenuRect.left()
+                    : (contentsRect.right() - qMax(16, fontMetrics().height()));
+            menuRect = QRect(dividerX + 1, contentsRect.top(),
+                             qMax(1, contentsRect.right() - dividerX), contentsRect.height());
+            labelRect = QRect(contentsRect.left(), contentsRect.top(),
+                              qMax(1, dividerX - contentsRect.left()), contentsRect.height());
+        } else {
+            dividerX = rawMenuRect.isValid()
+                    ? rawMenuRect.right()
+                    : (contentsRect.left() + qMax(16, fontMetrics().height()));
+            menuRect = QRect(contentsRect.left(), contentsRect.top(),
+                             qMax(1, dividerX - contentsRect.left()), contentsRect.height());
+            labelRect = QRect(dividerX + 1, contentsRect.top(),
+                              qMax(1, contentsRect.right() - dividerX), contentsRect.height());
+        }
+
+        const QColor fg = (isEnabled() && styleUsesFilledDefaultButton(style()))
+                ? palette().color(QPalette::HighlightedText)
+                : palette().color(isEnabled() ? QPalette::Active : QPalette::Disabled,
+                                  QPalette::ButtonText);
+
+        const bool menuOpen = menu() && menu()->isVisible();
+        if (isEnabled() && (toolOpt.activeSubControls == QStyle::SC_ToolButtonMenu || menuOpen)) {
+            int tintAlpha = 0;
+            if (toolOpt.state.testFlag(QStyle::State_Sunken) || menuOpen)
+                tintAlpha = 34;
+            else if (toolOpt.state.testFlag(QStyle::State_MouseOver))
+                tintAlpha = 18;
+
+            if (tintAlpha > 0) {
+                QColor tint = fg;
+                tint.setAlpha(tintAlpha);
+                painter.save();
+                painter.setRenderHint(QPainter::Antialiasing);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(tint);
+                painter.drawRoundedRect(menuRect.adjusted(1, 1, -1, -1), 2.0, 2.0);
+                painter.restore();
+            }
+        }
+
+        QStyleOptionButton labelOpt = btnOpt;
+        labelOpt.rect = labelRect;
+        labelOpt.text = text();
+        painter.drawControl(QStyle::CE_PushButtonLabel, labelOpt);
+
+        QColor dividerColor = fg;
+        dividerColor.setAlpha(isEnabled() ? 70 : 45);
+        painter.setPen(dividerColor);
+        painter.drawLine(dividerX, contentsRect.top() + 2, dividerX, contentsRect.bottom() - 2);
+
+        QStyleOption arrowOpt;
+        arrowOpt.initFrom(this);
+        arrowOpt.rect = menuRect;
+        arrowOpt.state = toolOpt.state;
+        arrowOpt.palette.setColor(QPalette::ButtonText, fg);
+        arrowOpt.palette.setColor(QPalette::Text, fg);
+        painter.drawPrimitive(QStyle::PE_IndicatorArrowDown, arrowOpt);
+    }
 };
 
 } // namespace
@@ -311,19 +503,20 @@ QVEditPanel::QVEditPanel(QWidget *parent) : QWidget(parent)
     rootLayout->addWidget(topLine);
 
     auto *contentLayout = new QHBoxLayout();
-    contentLayout->setContentsMargins(8, 4, 8, 4);
+    contentLayout->setContentsMargins(8, 5, 8, 5);
     contentLayout->setSpacing(6);
     rootLayout->addLayout(contentLayout);
 
     stack = new QStackedWidget(this);
     stack->setFocusPolicy(Qt::NoFocus);
-    contentLayout->addWidget(stack);
+    contentLayout->addWidget(stack, 1);
 
     createCropPage();
     createAdjustPage();
     createDrawPage();
+    createCommitActions(contentLayout);
 
-    updateCropHintStyle();
+    updateCommitIcons();
     updateAdjustReadoutWidths();
     updateThemeIcons();
     updateColorButtons();
@@ -347,15 +540,12 @@ void QVEditPanel::createCropPage()
           { QStringLiteral("4:3"),
             tr("Standard aspect ratio (4:3 — click again to flip orientation)"), QSizeF(4, 3) },
           { QStringLiteral("16:9"),
-            tr("Widescreen aspect ratio (16:9 — click again to flip orientation)"), QSizeF(16, 9) } }
+            tr("Widescreen aspect ratio (16:9 — click again to flip orientation)"),
+            QSizeF(16, 9) } }
     };
 
     cropPage = new QWidget(stack);
-    auto *cropLayout = new QVBoxLayout(cropPage);
-    cropLayout->setContentsMargins(0, 0, 0, 0);
-    cropLayout->setSpacing(0);
-
-    auto *controlsRow = new QHBoxLayout();
+    auto *controlsRow = new QHBoxLayout(cropPage);
     controlsRow->setContentsMargins(0, 0, 0, 0);
     controlsRow->setSpacing(4);
 
@@ -382,15 +572,13 @@ void QVEditPanel::createCropPage()
         const bool flippable =
                 ratio.width() > 0.0 && ratio.height() > 0.0 && ratio.width() != ratio.height();
         connect(button, &QToolButton::clicked, this, [this, button, ratio, flippable]() {
-            const bool alreadyActive = cropPage->property("activeAspectButton")
-                                               .value<QObject *>()
-                    == button;
+            const bool alreadyActive =
+                    cropPage->property("activeAspectButton").value<QObject *>() == button;
             bool flipped = button->property("flipped").toBool();
             if (flippable && alreadyActive) {
                 flipped = !flipped;
                 button->setProperty("flipped", flipped);
-                button->setText(flipped
-                                        ? QStringLiteral("%1:%2")
+                button->setText(flipped ? QStringLiteral("%1:%2")
                                                   .arg(qRound(ratio.height()))
                                                   .arg(qRound(ratio.width()))
                                         : button->property("baseLabel").toString());
@@ -433,22 +621,54 @@ void QVEditPanel::createCropPage()
         emit resetCropRequested();
     });
     controlsRow->addWidget(cropResetButton);
-    cropLayout->addLayout(controlsRow);
-
-    auto *hintRow = new QHBoxLayout();
-    hintRow->setContentsMargins(0, 0, 0, 0);
-    hintRow->setSpacing(0);
-    hintRow->addStretch();
-
-    cropHint = new QLabel(tr("Enter: Save copy · Ctrl+Enter: Replace · Esc: Cancel"), cropPage);
-    cropHint->setFocusPolicy(Qt::NoFocus);
-    cropHint->setContentsMargins(0, 0, 0, 0);
-    cropHint->setAlignment(Qt::AlignCenter);
-    hintRow->addWidget(cropHint);
-    hintRow->addStretch();
-    cropLayout->addLayout(hintRow);
 
     stack->addWidget(cropPage);
+}
+
+void QVEditPanel::createCommitActions(QHBoxLayout *parentLayout)
+{
+    parentLayout->addWidget(makeVerticalSeparator(this));
+
+    auto *commitLayout = new QHBoxLayout();
+    commitLayout->setContentsMargins(0, 0, 0, 0);
+    commitLayout->setSpacing(4);
+
+    const QString cancelShortcut = QKeySequence(Qt::Key_Escape).toString(QKeySequence::NativeText);
+    cancelButton = new NativeFlatActionButton(this);
+    cancelButton->setObjectName(QStringLiteral("editCancelButton"));
+    cancelButton->setText(tr("Cancel"));
+    cancelButton->setAccessibleName(tr("Cancel editing"));
+    cancelButton->setToolTip(tr("Discard changes (%1)").arg(cancelShortcut));
+    connect(cancelButton, &QToolButton::clicked, this, &QVEditPanel::cancelRequested);
+
+    saveButton = new SplitSaveButton(this);
+    saveButton->setObjectName(QStringLiteral("editSaveButton"));
+    saveButton->setText(tr("Save Copy…"));
+    saveButton->setAccessibleName(tr("Save edited copy"));
+    connect(saveButton, &QToolButton::clicked, this,
+            [this]() { emit commitRequested(QVGraphicsView::CommitAction::SaveCopy); });
+
+    saveMenu = new QMenu(saveButton);
+
+    saveCopyAction = saveMenu->addAction(tr("Save Copy…"));
+    saveCopyAction->setShortcut(QKeySequence(Qt::Key_Return));
+    saveCopyAction->setShortcutContext(Qt::WidgetShortcut);
+    connect(saveCopyAction, &QAction::triggered, this,
+            [this]() { emit commitRequested(QVGraphicsView::CommitAction::SaveCopy); });
+
+    replaceOriginalAction = saveMenu->addAction(tr("Replace Original"));
+    replaceOriginalAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return));
+    replaceOriginalAction->setShortcutContext(Qt::WidgetShortcut);
+    connect(replaceOriginalAction, &QAction::triggered, this,
+            [this]() { emit commitRequested(QVGraphicsView::CommitAction::ReplaceOriginal); });
+
+    saveButton->setMenu(saveMenu);
+
+    commitLayout->addWidget(cancelButton, 0, Qt::AlignVCenter);
+    commitLayout->addWidget(saveButton, 0, Qt::AlignVCenter);
+    parentLayout->addLayout(commitLayout);
+
+    setHasChanges(false);
 }
 
 void QVEditPanel::createAdjustControl(QGridLayout *grid, int row, int columnGroup,
@@ -465,7 +685,7 @@ void QVEditPanel::createAdjustControl(QGridLayout *grid, int row, int columnGrou
     control.slider->setSingleStep(adjustSingleStep);
     control.slider->setPageStep(adjustPageStep);
     control.slider->setValue(0);
-    control.slider->setMinimumWidth(100);
+    control.slider->setMinimumWidth(80);
     control.slider->setToolTip(
             tr("%1 — click or drag to adjust, double-click to reset").arg(labelText));
     control.slider->setFocusPolicy(Qt::NoFocus);
@@ -641,9 +861,9 @@ void QVEditPanel::createDrawPage()
     drawLayout->addWidget(customColorButton);
 
     connect(customColorButton, &QToolButton::clicked, this, [this]() {
-        const QColor color = QColorDialog::getColor(currentDrawSettings.color, this,
-                                                    tr("Select Color"),
-                                                    QColorDialog::ShowAlphaChannel);
+        const QColor color =
+                QColorDialog::getColor(currentDrawSettings.color, this, tr("Select Color"),
+                                       QColorDialog::ShowAlphaChannel);
         if (color.isValid()) {
             currentDrawSettings.color = color;
             updateColorButtons();
@@ -725,11 +945,13 @@ void QVEditPanel::changeEvent(QEvent *event)
         || event->type() == QEvent::ApplicationPaletteChange) {
         updateThemeIcons();
         updateColorButtons();
-        updateCropHintStyle();
-    } else if (event->type() == QEvent::FontChange
-               || event->type() == QEvent::ApplicationFontChange) {
+        updateCommitIcons();
+    } else if (event->type() == QEvent::FontChange || event->type() == QEvent::ApplicationFontChange
+               || event->type() == QEvent::StyleChange) {
         updateAdjustReadoutWidths();
-        updateCropHintStyle();
+        updateThemeIcons();
+        updateCommitIcons();
+        updateGeometry();
     }
 
     QWidget::changeEvent(event);
@@ -750,6 +972,7 @@ void QVEditPanel::setMode(QVGraphicsView::EditMode mode)
             cropPage->setProperty("activeAspectButton",
                                   QVariant::fromValue<QObject *>(aspectButtons.first()));
         }
+        setHasChanges(false);
         targetPage = cropPage;
         break;
     case QVGraphicsView::EditMode::Adjust:
@@ -813,6 +1036,7 @@ void QVEditPanel::setCropDimensions(const QRect &rect, const QSize &imageSize)
         cropSizeLabel->clear();
         setLabelBold(cropSizeLabel, false);
         cropResetButton->setEnabled(false);
+        setHasChanges(false);
         return;
     }
 
@@ -823,6 +1047,7 @@ void QVEditPanel::setCropDimensions(const QRect &rect, const QSize &imageSize)
     const bool hasFixedAspectRatio =
             !aspectButtons.isEmpty() && !aspectButtons.first()->isChecked();
     cropResetButton->setEnabled(modified || hasFixedAspectRatio);
+    setHasChanges(modified);
 }
 
 void QVEditPanel::setDrawHistoryCount(int count)
@@ -830,6 +1055,7 @@ void QVEditPanel::setDrawHistoryCount(int count)
     const bool hasItems = count > 0;
     undoButton->setEnabled(hasItems);
     clearButton->setEnabled(hasItems);
+    setHasChanges(hasItems);
 }
 
 void QVEditPanel::stepDrawWidth(int delta)
@@ -879,32 +1105,36 @@ void QVEditPanel::emitAdjustChanged()
     emit adjustmentsChanged(brightness(), contrast(), saturation(), warmth());
 }
 
-void QVEditPanel::updateCropHintStyle()
+void QVEditPanel::setHasChanges(bool modified)
 {
-    if (!cropHint)
+    changesPending = modified;
+    if (!saveButton)
         return;
 
-    QFont hintFont = font();
-    if (hintFont.pointSizeF() > 0) {
-        hintFont.setPointSizeF(hintFont.pointSizeF() * hintFontScale);
-    } else if (hintFont.pixelSize() > 0) {
-        hintFont.setPixelSize(qMax(9, hintFont.pixelSize() - 2));
-    } else {
-        hintFont.setPointSize(qMax(8, hintFont.pointSize() - 1));
-    }
-    cropHint->setFont(hintFont);
-    cropHint->setContentsMargins(0, 0, 0, 0);
-    cropHint->setFixedHeight(cropHint->fontMetrics().height());
+    saveButton->setEnabled(modified);
+    const QString saveShortcut = QKeySequence(Qt::Key_Return).toString(QKeySequence::NativeText);
+    const QString replaceShortcut =
+            QKeySequence(Qt::CTRL | Qt::Key_Return).toString(QKeySequence::NativeText);
+    saveButton->setToolTip(
+            modified ? tr("Save edited copy (%1) — click arrow to replace original (%2)")
+                               .arg(saveShortcut, replaceShortcut)
+                     : tr("Make an edit to save (%1: Save copy · %2: Replace original)")
+                               .arg(saveShortcut, replaceShortcut));
+}
 
-    QColor hintColor = palette().color(QPalette::PlaceholderText);
-    if (hintColor == palette().color(QPalette::WindowText)) {
-        hintColor = palette().color(QPalette::WindowText);
-        hintColor.setAlpha(170);
+void QVEditPanel::updateCommitIcons()
+{
+    const QColor menuIconColor = palette().color(QPalette::Text);
+    if (saveCopyAction) {
+        saveCopyAction->setIcon(
+                QIcon::fromTheme(QStringLiteral("document-save-as"),
+                                 createActionIcon(ActionIcon::SaveCopy, menuIconColor)));
     }
-
-    QPalette hintPalette = cropHint->palette();
-    hintPalette.setColor(QPalette::WindowText, hintColor);
-    cropHint->setPalette(hintPalette);
+    if (replaceOriginalAction) {
+        replaceOriginalAction->setIcon(
+                QIcon::fromTheme(QStringLiteral("document-save"),
+                                 createActionIcon(ActionIcon::Replace, menuIconColor)));
+    }
 }
 
 void QVEditPanel::updateAdjustLabels()
@@ -920,6 +1150,7 @@ void QVEditPanel::updateAdjustLabels()
 
     resetButton->setEnabled(anyModified);
     compareButton->setEnabled(anyModified);
+    setHasChanges(anyModified);
 }
 
 void QVEditPanel::updateAdjustReadoutWidths()
@@ -927,9 +1158,8 @@ void QVEditPanel::updateAdjustReadoutWidths()
     QFont boldFont = font();
     boldFont.setBold(true);
     const QFontMetrics boldMetrics(boldFont);
-    const int readoutWidth =
-            qMax(boldMetrics.horizontalAdvance(QStringLiteral("+100")),
-                 boldMetrics.horizontalAdvance(QStringLiteral("-100")))
+    const int readoutWidth = qMax(boldMetrics.horizontalAdvance(QStringLiteral("+100")),
+                                  boldMetrics.horizontalAdvance(QStringLiteral("-100")))
             + readoutPadding;
 
     for (const AdjustControl *control : adjustControls()) {
@@ -995,6 +1225,52 @@ QIcon QVEditPanel::createToolIcon(ToolIcon type, const QColor &color)
     case ToolIcon::Ellipse:
         painter.drawEllipse(QRectF(2.5, 3.5, 11.0, 9.0));
         break;
+    }
+
+    return QIcon(pixmap);
+}
+
+QIcon QVEditPanel::createActionIcon(ActionIcon type, const QColor &color)
+{
+    QPixmap pixmap = createIconPixmap(actionIconSize);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setBrush(Qt::NoBrush);
+
+    switch (type) {
+    case ActionIcon::SaveCopy: {
+        painter.setPen(QPen(color, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawRoundedRect(QRectF(4.5, 2.0, 7.5, 8.0), 1.4, 1.4);
+        QPainterPath backSheet;
+        backSheet.moveTo(9.0, 12.0);
+        backSheet.lineTo(3.4, 12.0);
+        backSheet.quadTo(2.0, 12.0, 2.0, 10.6);
+        backSheet.lineTo(2.0, 4.5);
+        painter.drawPath(backSheet);
+        break;
+    }
+    case ActionIcon::Replace: {
+        painter.setPen(QPen(color, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        const QRectF arcRect(2.2, 2.2, 9.6, 9.6);
+        painter.drawArc(arcRect, 35 * 16, 150 * 16);
+        painter.drawArc(arcRect, 215 * 16, 150 * 16);
+
+        // Top-right arrowhead
+        QPainterPath topArrow;
+        topArrow.moveTo(11.6, 2.4);
+        topArrow.lineTo(11.5, 5.2);
+        topArrow.lineTo(8.8, 5.0);
+        painter.drawPath(topArrow);
+
+        // Bottom-left arrowhead
+        QPainterPath bottomArrow;
+        bottomArrow.moveTo(2.4, 11.6);
+        bottomArrow.lineTo(2.5, 8.8);
+        bottomArrow.lineTo(5.2, 9.0);
+        painter.drawPath(bottomArrow);
+        break;
+    }
     }
 
     return QIcon(pixmap);
