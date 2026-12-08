@@ -25,6 +25,7 @@ All fork-specific editing code is isolated in the [`src/edit`](src/edit) directo
 I will sync with upstream once qView drops new release 
 
 ### Editing Features
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/a6e7a4e2-cb81-4f9c-b579-8bd9297f728b" />
 
 - **Crop** (Shortcut: <kbd>C</kbd>): Interactive crop rectangle with 8 drag handles, aspect ratio presets (Free, 1:1, 4:3, 16:9, 3:2, etc.), live dimension readouts, and reset capability.
 - **Adjust** (Shortcut: <kbd>B</kbd>): Real-time adjustment sliders for Brightness, Contrast, Saturation, and Warmth with tone curve preview and reset.
