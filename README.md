@@ -39,6 +39,7 @@ I will sync with upstream once qView drops new release
 ## Install
 just download from releases page
 
+____
 on aerynOS you can also use my [third party repo](https://gitlab.com/arprge/moss-extra-packages)
 
 enable repo:
