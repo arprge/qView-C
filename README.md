@@ -36,6 +36,23 @@ I will sync with upstream once qView drops new release
 
 - **Interface scaling**: Adjust the interface font and widget sizes from 50% to 200%
 
+## Install
+just download from releases page
+
+on aerynOS you can also use my [third party repo](https://gitlab.com/arprge/moss-extra-packages)
+
+enable repo:
+``` bash
+sudo moss repo add extra \
+  https://arprge.gitlab.io/moss-extra-packages/stone.index \
+  -p 0 -c "extra packages"
+sudo moss sync --update
+```
+install app:
+``` bash
+sudo moss pkg add qview-c
+```
+
 ## License
 
 qView is free and open-source software licensed under the **[GNU General Public License v3.0](LICENSE)** (GPL-3.0-or-later).
