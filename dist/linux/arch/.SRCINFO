@@ -1,0 +1,22 @@
+pkgbase = qview-c
+	pkgdesc = Practical and minimal image viewer with basic image editing
+	pkgver = 7.1
+	pkgrel = 3
+	url = https://github.com/arprge/qView-C
+	arch = x86_64
+	license = GPL-3.0-or-later
+	makedepends = cmake
+	makedepends = qt6-tools
+	depends = qt6-base
+	depends = qt6-svg
+	depends = qt6-imageformats
+	depends = libx11
+	depends = hicolor-icon-theme
+	optdepends = kimageformats: support for additional image formats
+	provides = qview
+	conflicts = qview
+	options = !debug
+	source = qview-c-7.1-v3.tar.gz::https://github.com/arprge/qView-C/archive/refs/tags/v7.1-v3.tar.gz
+	sha256sums = 53fd8665dbc6cf75599cf4ae0a7aa89bd6c146ee06b4e699627831d0bb4eef31
+
+pkgname = qview-c

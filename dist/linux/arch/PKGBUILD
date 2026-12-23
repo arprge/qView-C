@@ -1,5 +1,6 @@
 pkgname=qview-c
 pkgver=7.1
+_forkver=3
 pkgrel=3
 pkgdesc="Practical and minimal image viewer with basic image editing"
 arch=('x86_64')
@@ -11,11 +12,11 @@ optdepends=('kimageformats: support for additional image formats')
 provides=('qview')
 conflicts=('qview')
 options=('!debug')
-source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('SKIP')
+source=("$pkgname-$pkgver-v$_forkver.tar.gz::$url/archive/refs/tags/v$pkgver-v$_forkver.tar.gz")
+sha256sums=('53fd8665dbc6cf75599cf4ae0a7aa89bd6c146ee06b4e699627831d0bb4eef31')
 
 build() {
-    cmake -B build -S "$pkgname-$pkgver" \
+    cmake -B build -S "qView-C-$pkgver-v$_forkver" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/usr
     cmake --build build --parallel

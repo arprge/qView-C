@@ -55,6 +55,21 @@ install app:
 sudo moss pkg add qview-c
 ```
 
+---
+
+on Arch Linux you can use this repo with `paru` (or download the `.pkg.tar.zst` from releases)
+
+add to `/etc/paru.conf`:
+``` ini
+[qview-c]
+Url = https://github.com/arprge/qView-C
+```
+sync and install:
+``` bash
+paru -Sya
+paru -S qview-c
+```
+
 ## License
 
 qView is free and open-source software licensed under the **[GNU General Public License v3.0](LICENSE)** (GPL-3.0-or-later).

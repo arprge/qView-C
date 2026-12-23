@@ -155,9 +155,10 @@ jobs:
           mkdir -p "$WORKDIR"
           cp dist/linux/arch/PKGBUILD "$WORKDIR/"
           PKGVER=$(grep -m1 '^pkgver=' dist/linux/arch/PKGBUILD | cut -d= -f2)
-          tar --exclude=.git --exclude=out -czf "$WORKDIR/qview-c-${PKGVER}.tar.gz" --transform "s,^\.,qview-c-${PKGVER}," .
+          FORKVER=$(grep -m1 '^_forkver=' dist/linux/arch/PKGBUILD | cut -d= -f2)
+          tar --exclude=.git --exclude=out -czf "$WORKDIR/qview-c-${PKGVER}-v${FORKVER}.tar.gz" --transform "s,^\.,qView-C-${PKGVER}-v${FORKVER}," .
           chown -R builder:builder "$WORKDIR"
-          su - builder -c "cd $WORKDIR && makepkg -f --noconfirm"
+          su - builder -c "cd $WORKDIR && makepkg -f --noconfirm --skipinteg"
           mkdir -p out
           cp "$WORKDIR"/*.pkg.tar.zst out/
 
