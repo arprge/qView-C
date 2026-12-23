@@ -21,15 +21,6 @@ jobs:
             qtVersion: '5.15.2'
             artifactName: 'qView-linux-appimage'
             artifactPath: 'bin/*.AppImage'
-          - runner: 'macos-15'
-            qtVersion: '6.8.3'
-            qtModules: 'qtimageformats'
-            buildArch: 'Universal'
-            artifactName: 'qView-macos'
-            artifactPath: 'bin/*.dmg'
-            # macOS runners are capacity-constrained ("job was not acquired");
-            # don't let a missing macOS runner block the whole release.
-            optional: true
           - runner: 'windows-2022'
             qtVersion: '6.8.3'
             qtArch: 'win64_msvc2022_64'
@@ -44,7 +35,6 @@ jobs:
             artifactName: 'qView-windows-winarm64'
             artifactPath: 'bin'
     runs-on: ${{ matrix.runner }}
-    continue-on-error: ${{ matrix.optional == true }}
     timeout-minutes: 60
     steps:
       - name: Set environment variables
@@ -168,9 +158,56 @@ jobs:
           name: qView-arch
           path: out/*.pkg.tar.zst
 
+  build-macos:
+    # macOS runners are capacity-constrained ("job was not acquired");
+    # keep this separate from the required build matrix so runner outages
+    # don't block the release job.
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - name: Set environment variables
+        shell: bash
+        run: |
+          echo "qtArch=" >> $GITHUB_ENV
+          echo "buildArch=Universal" >> $GITHUB_ENV
+
+      - uses: actions/checkout@v5
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          cache: true
+          modules: 'qtimageformats'
+
+      - name: Build qView
+        shell: pwsh
+        run: dist/scripts/build.ps1 -CI
+
+      - name: Deploy qView
+        shell: pwsh
+        run: |
+          & dist/scripts/download-plugins.ps1
+          & dist/scripts/macinstallcert.ps1
+          bash dist/scripts/macdeploy.sh
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: qView-macos
+          path: bin/*.dmg
+
   release:
-    needs: [build, build-deb, build-rpm, build-arch]
-    if: github.ref_name == 'main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [build, build-deb, build-rpm, build-arch, build-macos]
+    if: >-
+      !cancelled() &&
+      github.ref_name == 'main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      needs.build.result == 'success' &&
+      needs.build-deb.result == 'success' &&
+      needs.build-rpm.result == 'success' &&
+      needs.build-arch.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
