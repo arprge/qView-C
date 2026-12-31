@@ -59,10 +59,11 @@ sudo moss pkg add qview-c
 
 on Arch Linux you can use this repo with `paru` since AUR is read only rn (or download the `.pkg.tar.zst` from releases)
 
-add to `/etc/paru.conf`:
+add this repo to `~/.config/paru/paru.conf` (or `/etc/paru.conf`):
 ``` ini
 [qview-c]
 Url = https://github.com/arprge/qView-C
+Depth = 4
 ```
 sync and install:
 ``` bash
